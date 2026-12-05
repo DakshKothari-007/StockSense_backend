@@ -141,15 +141,16 @@ $otherShopPayload = [
 $resOtherShop = apiCall("$baseUrl/sales/create.php", 'POST', $otherShopPayload, ["Authorization: Bearer $token3"]);
 assertCheck("5. Product from another shop rejected with 404 Not Found", $resOtherShop['code'] === 404, "Body: {$resOtherShop['body']}");
 
-// 6. Test: Duplicate bill_no rejects with 400
+// 6. Test: Server assigns consecutive INV-XXXXXX bill numbers even if client repeats bill_no
 $dupPayload = [
-    "bill_no" => $uniqueBill1, // already used in Test 2
+    "bill_no" => $uniqueBill1,
     "items" => [
         ["product_id" => 1, "quantity" => 1]
     ]
 ];
 $resDup = apiCall("$baseUrl/sales/create.php", 'POST', $dupPayload, ["Authorization: Bearer $token2"]);
-assertCheck("6. Duplicate bill_no rejected with 400", $resDup['code'] === 400, "Body: {$resDup['body']}");
+$dupBillNo = $resDup['json']['data']['bill_no'] ?? '';
+assertCheck("6. Repeated client bill_no gets a new server INV-XXXXXX number", $resDup['code'] === 201 && preg_match('/^INV-\d{6}$/', $dupBillNo) === 1 && $dupBillNo !== ($resCreate['json']['data']['bill_no'] ?? ''), "Body: {$resDup['body']}");
 
 // 7. Test: Reject future sale_date (Rule 6)
 $futurePayload = [

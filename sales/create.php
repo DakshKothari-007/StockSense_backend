@@ -44,26 +44,15 @@ if (!is_array($data)) {
     exit;
 }
 
-// 1. Validate bill_no
-$billNo = trim($data["bill_no"] ?? "");
-if ($billNo === "") {
-    http_response_code(400);
-    echo json_encode([
-        "status" => false,
-        "message" => "bill_no is required.",
-        "data" => (object)[]
-    ]);
-    exit;
-}
-
-if (strlen($billNo) > 50) {
-    http_response_code(400);
-    echo json_encode([
-        "status" => false,
-        "message" => "bill_no cannot exceed 50 characters.",
-        "data" => (object)[]
-    ]);
-    exit;
+// 1. Determine source (app/web); bill_no is generated server-side as INV-000001 per shop
+$clientBillNo = trim($data["bill_no"] ?? "");
+$rawSource = strtolower(trim($data["source"] ?? ""));
+if (in_array($rawSource, ["app", "web"], true)) {
+    $source = $rawSource;
+} elseif (stripos($clientBillNo, "WEB-") === 0) {
+    $source = "web";
+} else {
+    $source = "app";
 }
 
 // 2. Validate sale_date
@@ -182,21 +171,7 @@ try {
 try {
     $pdo->beginTransaction();
 
-    // 5. Check duplicate bill_no for this shop
-    $dupCheck = $pdo->prepare("SELECT id FROM sales WHERE shop_owner_id = ? AND bill_no = ? LIMIT 1");
-    $dupCheck->execute([$shopOwnerId, $billNo]);
-    if ($dupCheck->fetch()) {
-        $pdo->rollBack();
-        http_response_code(400);
-        echo json_encode([
-            "status" => false,
-            "message" => "Duplicate bill number: Bill '{$billNo}' already exists for your store.",
-            "data" => (object)[]
-        ]);
-        exit;
-    }
-
-    // 6. Validate products and perform atomic stock reduction
+    // 5. Validate products and perform atomic stock reduction
     $processedItems = [];
     $qtyByProductId = [];
     $priceByProductId = [];
@@ -286,12 +261,33 @@ try {
     $appliedOffers = $discountCalc["applied_offers"];
     $appliedOffersJson = !empty($appliedOffers) ? json_encode($appliedOffers) : null;
 
+    // 6. Generate consecutive per-shop bill_no (INV-000001) inside the same transaction
+    $ensureCounter = $pdo->prepare("
+        INSERT INTO bill_counters (shop_owner_id, last_number)
+        VALUES (?, 0)
+        ON DUPLICATE KEY UPDATE shop_owner_id = shop_owner_id
+    ");
+    $ensureCounter->execute([$shopOwnerId]);
+
+    $lockCounter = $pdo->prepare("SELECT last_number FROM bill_counters WHERE shop_owner_id = ? FOR UPDATE");
+    $lockCounter->execute([$shopOwnerId]);
+    $lastNum = (int)$lockCounter->fetchColumn();
+    $nextNum = $lastNum + 1;
+
+    $updateCounter = $pdo->prepare("UPDATE bill_counters SET last_number = ? WHERE shop_owner_id = ?");
+    $updateCounter->execute([$nextNum, $shopOwnerId]);
+
+    $billNo = sprintf("INV-%06d", $nextNum);
+    if (strlen($billNo) > 16) {
+        throw new RuntimeException("Generated bill_no exceeds 16 characters.");
+    }
+
     // 7. Insert into sales
     $insertSale = $pdo->prepare("
-        INSERT INTO sales (shop_owner_id, bill_no, sale_date, total_amount, bundle_discount, applied_offers_json, notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO sales (shop_owner_id, bill_no, source, sale_date, total_amount, bundle_discount, applied_offers_json, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ");
-    $insertSale->execute([$shopOwnerId, $billNo, $saleDate, $totalAmount, $bundleDiscount, $appliedOffersJson, $notes]);
+    $insertSale->execute([$shopOwnerId, $billNo, $source, $saleDate, $totalAmount, $bundleDiscount, $appliedOffersJson, $notes]);
     $saleId = (int)$pdo->lastInsertId();
 
     // 8. Insert into sales_items
@@ -327,6 +323,7 @@ try {
         "data" => [
             "sale_id" => $saleId,
             "bill_no" => $billNo,
+            "source" => $source,
             "sale_date" => $saleDate,
             "total_items" => count($processedItems),
             "total_quantity" => array_sum(array_column($processedItems, "quantity")),

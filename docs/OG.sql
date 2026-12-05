@@ -316,10 +316,20 @@ CREATE TABLE `recommendation_responses` (
 -- Table structure for table `sales`
 --
 
+CREATE TABLE `bill_counters` (
+  `shop_owner_id` int(10) UNSIGNED NOT NULL,
+  `last_number` int(10) UNSIGNED NOT NULL DEFAULT 0,
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`shop_owner_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- --------------------------------------------------------
+
 CREATE TABLE `sales` (
   `id` int(10) UNSIGNED NOT NULL,
   `shop_owner_id` int(10) UNSIGNED NOT NULL,
   `bill_no` varchar(50) NOT NULL,
+  `source` varchar(20) NOT NULL DEFAULT 'app',
   `sale_date` datetime NOT NULL DEFAULT current_timestamp(),
   `total_amount` decimal(10,2) NOT NULL DEFAULT 0.00,
   `bundle_discount` decimal(10,2) NOT NULL DEFAULT 0.00,

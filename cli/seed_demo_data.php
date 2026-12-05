@@ -695,8 +695,8 @@ if (!$isDryRun) {
 
         // Insert 30 Days of Sales and atomically reduce stock
         $insertSale = $pdo->prepare("
-            INSERT INTO sales (shop_owner_id, bill_no, sale_date, total_amount, notes)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO sales (shop_owner_id, bill_no, source, sale_date, total_amount, notes)
+            VALUES (?, ?, 'demo', ?, ?, ?)
         ");
         $insertSaleItem = $pdo->prepare("
             INSERT INTO sales_items (sale_id, product_id, quantity, unit_price, line_total)

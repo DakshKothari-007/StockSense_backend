@@ -335,8 +335,8 @@ try {
     $pdo->beginTransaction();
 
     $insertSale = $pdo->prepare("
-        INSERT INTO sales (shop_owner_id, bill_no, sale_date, total_amount, notes)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO sales (shop_owner_id, bill_no, source, sale_date, total_amount, notes)
+        VALUES (?, ?, 'import', ?, ?, ?)
     ");
 
     $insertItem = $pdo->prepare("

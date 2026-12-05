@@ -967,7 +967,8 @@ Validation Rule: Only `name` and `units` (quantity) are strictly required to be 
 - **Request Body**:
   ```json
   {
-    "bill_no": "BILL-2026-001 (required, unique per shop)",
+    "bill_no": "Optional legacy field (ignored for numbering; server assigns INV-000001 per shop)",
+    "source": "app | web (optional; inferred from client bill_no prefix if omitted)",
     "sale_date": "2026-10-29 10:15:00 (optional, past/present only. If missing or empty, defaults to current server time in Asia/Kolkata Y-m-d H:i:s)",
     "customer_name": "Ramesh Kumar (optional)",
     "customer_phone": "9876543210 (optional)",
