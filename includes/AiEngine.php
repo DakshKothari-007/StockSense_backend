@@ -1078,29 +1078,32 @@ EOT;
     public static function formatProfileResponse(array $data, string $lang): array {
         $shopName = $data['shop_name'] ?? 'Your Shop';
         $owner = $data['owner_name'] ?? 'Owner';
-        $loc = $data['location'] ?? 'Indiranagar, Bengaluru';
+        $loc = trim((string)($data['location'] ?? ''));
         $email = $data['email'] ?? '';
         $type = $data['store_type'] ?? 'Store';
 
         if ($lang === 'hi') {
+            $locPart = $loc !== '' ? "स्थान: {$loc} | " : '';
             $answer = "आपकी दुकान का नाम '{$shopName}' ({$type}) है जिसके मालिक {$owner} हैं।\n"
-                    . "स्थान: {$loc} | पंजीकृत ईमेल: {$email}";
+                    . "{$locPart}पंजीकृत ईमेल: {$email}";
             $actions = [['label' => 'प्रोफ़ाइल देखें', 'target' => 'profile']];
             $suggestions = [
                 ['label' => 'दुकान सेटिंग्स', 'message' => 'मेरी दुकान की सेटिंग्स क्या हैं?'],
                 ['label' => 'कम स्टॉक', 'message' => 'कम स्टॉक वाले सामान दिखाएं']
             ];
         } elseif ($lang === 'ta') {
+            $locPart = $loc !== '' ? "முகவரி: {$loc} | " : '';
             $answer = "உங்கள் கடையின் பெயர் '{$shopName}' ({$type}), உரிமையாளர் {$owner}.\n"
-                    . "முகவரி: {$loc} | பதிவு செய்த மின்னஞ்சல்: {$email}";
+                    . "{$locPart}பதிவு செய்த மின்னஞ்சல்: {$email}";
             $actions = [['label' => 'சுயவிவரம்', 'target' => 'profile']];
             $suggestions = [
                 ['label' => 'கடை அமைப்புகள்', 'message' => 'கடையின் அமைப்புகள் என்ன?'],
                 ['label' => 'குறைவான இருப்பு', 'message' => 'குறைவான இருப்பு பொருட்கள்']
             ];
         } else {
+            $locPart = $loc !== '' ? "Location: {$loc} | " : '';
             $answer = "Your shop is '{$shopName}' ({$type}), registered to {$owner}.\n"
-                    . "Location: {$loc} | Registered email: {$email}";
+                    . "{$locPart}Registered email: {$email}";
             $actions = [['label' => 'Edit profile', 'target' => 'profile']];
             $suggestions = [
                 ['label' => 'Store settings', 'message' => 'What are my store settings?'],
