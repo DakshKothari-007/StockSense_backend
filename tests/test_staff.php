@@ -81,6 +81,10 @@ try {
     if ($migExit !== 0) {
         throw new RuntimeException("Migration 12 failed on test DB: " . implode("\n", $migOut));
     }
+    exec("set STOCKSENSE_DB_NAME={$testDb}&& \"{$phpBin}\" \"{$backendDir}/migrations/13_add_staff_stock_requests.php\" 2>&1", $migOut, $migExit);
+    if ($migExit !== 0) {
+        throw new RuntimeException("Migration 13 failed on test DB: " . implode("\n", $migOut));
+    }
 
     // 2. Start isolated PHP built-in server pointing to STOCKSENSE_DB_NAME=$testDb
     $cmd = "set STOCKSENSE_DB_NAME={$testDb}&& \"{$phpBin}\" -S 127.0.0.1:{$port} -t \"{$backendDir}\"";
@@ -348,6 +352,63 @@ try {
     $ownerHome = httpReq('GET', "{$baseUrl}/staff/home.php", null, $ownerAToken);
     check('Owner can also call staff/home.php (200)', $ownerHome['code'] === 200 && ($ownerHome['json']['data']['role'] ?? '') === 'owner');
 
+    // 9c. Staff restock request -> owner notifications list -> mark read -> dismiss
+    $lowProdId = (int)($shData['low_stock'][0]['id'] ?? $prodAId);
+    $reqRes = httpReq('POST', "{$baseUrl}/staff/request_restock.php", [
+        'product_id' => $lowProdId,
+        'note' => '<b>Urgently</b> needed for evening rush',
+    ], $staffToken);
+    $reqId = (int)($reqRes['json']['data']['request_id'] ?? 0);
+    check(
+        'Staff can send restock request (201, strips HTML tags)',
+        $reqRes['code'] === 201 &&
+        $reqId > 0 &&
+        ($reqRes['json']['data']['note'] ?? '') === 'Urgently needed for evening rush' &&
+        strpos((string)$reqRes['body'], 'cost_price') === false,
+        $reqRes['body']
+    );
+
+    $reqDup = httpReq('POST', "{$baseUrl}/staff/request_restock.php", [
+        'product_id' => $lowProdId,
+        'note' => 'Again',
+    ], $staffToken);
+    check('12-hour limit blocks duplicate restock request (429)', $reqDup['code'] === 429 && ($reqDup['json']['error_code'] ?? '') === 'RESTOCK_RATE_LIMITED');
+
+    $reqCross = httpReq('POST', "{$baseUrl}/staff/request_restock.php", [
+        'product_id' => $prodBId,
+    ], $staffToken);
+    check('Staff cannot request restock for Shop B product (404)', $reqCross['code'] === 404);
+
+    $ownerNotifs = httpReq('GET', "{$baseUrl}/notifications/list.php", null, $ownerAToken);
+    $notifItems = $ownerNotifs['json']['data']['items'] ?? [];
+    $expectedKey = "staff_request:{$reqId}";
+    $foundNotif = null;
+    foreach ($notifItems as $ni) {
+        if (($ni['key'] ?? '') === $expectedKey) {
+            $foundNotif = $ni;
+            break;
+        }
+    }
+    check(
+        'Owner notifications list shows staff restock request with type=low_stock and note',
+        $ownerNotifs['code'] === 200 &&
+        $foundNotif !== null &&
+        ($foundNotif['type'] ?? '') === 'low_stock' &&
+        strpos((string)($foundNotif['title'] ?? ''), 'Raju Cashier') !== false &&
+        strpos((string)($foundNotif['body'] ?? ''), 'Urgently needed for evening rush') !== false,
+        $ownerNotifs['body']
+    );
+
+    $markReadRes = httpReq('POST', "{$baseUrl}/notifications/mark_read.php", ['key' => $expectedKey], $ownerAToken);
+    check('Owner can mark staff restock notification read (200)', $markReadRes['code'] === 200);
+
+    $dismissRes = httpReq('POST', "{$baseUrl}/notifications/dismiss.php", ['key' => $expectedKey], $ownerAToken);
+    check('Owner can dismiss staff restock notification (200)', $dismissRes['code'] === 200);
+
+    $ownerNotifsAfter = httpReq('GET', "{$baseUrl}/notifications/list.php", null, $ownerAToken);
+    $keysAfter = array_column($ownerNotifsAfter['json']['data']['items'] ?? [], 'key');
+    check('Dismissed staff restock notification no longer in owner list', !in_array($expectedKey, $keysAfter, true));
+
     // 10. Disabling staff kills their tokens immediately and blocks login
     $disableRes = httpReq('POST', "{$baseUrl}/staff/update.php", ['staff_id' => $staffId, 'status' => 'disabled'], $ownerAToken);
     check('Owner disables staff (200)', $disableRes['code'] === 200);
@@ -373,6 +434,7 @@ try {
         'reorder/orders.php',
         'reorder/receive.php',
         'staff/home.php',
+        'staff/request_restock.php',
     ];
     $publicAuthFiles = [
         'auth/login.php',

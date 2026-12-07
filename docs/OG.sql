@@ -355,6 +355,17 @@ CREATE TABLE `sales_items` (
 
 -- --------------------------------------------------------
 
+CREATE TABLE `staff_stock_requests` (
+  `id` int(10) UNSIGNED NOT NULL,
+  `shop_owner_id` int(10) UNSIGNED NOT NULL,
+  `staff_id` int(10) UNSIGNED NOT NULL,
+  `product_id` int(10) UNSIGNED NOT NULL,
+  `note` varchar(100) DEFAULT NULL,
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- --------------------------------------------------------
+
 --
 -- Table structure for table `tokens`
 --
@@ -556,6 +567,11 @@ ALTER TABLE `sales_items`
   ADD KEY `idx_sales_items_product` (`product_id`),
   ADD KEY `idx_sale_product` (`sale_id`,`product_id`);
 
+ALTER TABLE `staff_stock_requests`
+  ADD PRIMARY KEY (`id`),
+  ADD KEY `idx_ssr_owner_product_created` (`shop_owner_id`,`product_id`,`created_at`),
+  ADD KEY `idx_ssr_staff_product_created` (`staff_id`,`product_id`,`created_at`);
+
 --
 -- Indexes for table `tokens`
 --
@@ -689,6 +705,9 @@ ALTER TABLE `sales`
 ALTER TABLE `sales_items`
   MODIFY `id` int(10) UNSIGNED NOT NULL AUTO_INCREMENT;
 
+ALTER TABLE `staff_stock_requests`
+  MODIFY `id` int(10) UNSIGNED NOT NULL AUTO_INCREMENT;
+
 --
 -- AUTO_INCREMENT for table `tokens`
 --
@@ -762,6 +781,10 @@ ALTER TABLE `sales`
 ALTER TABLE `sales_items`
   ADD CONSTRAINT `fk_sales_items_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`),
   ADD CONSTRAINT `fk_sales_items_sale` FOREIGN KEY (`sale_id`) REFERENCES `sales` (`id`) ON DELETE CASCADE;
+
+ALTER TABLE `staff_stock_requests`
+  ADD CONSTRAINT `fk_ssr_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE CASCADE,
+  ADD CONSTRAINT `fk_ssr_shop_owner` FOREIGN KEY (`shop_owner_id`) REFERENCES `owner_account` (`id`) ON DELETE CASCADE;
 
 --
 -- Constraints for table `tokens`

@@ -39,6 +39,56 @@ function get_shop_notifications(PDO $pdo, int $shopOwnerId, array $options = [])
     $currentDate = date('Y-m-d');
 
     // -------------------------------------------------------------
+    // 0. STAFF RESTOCK REQUESTS (newest first, type = low_stock)
+    // -------------------------------------------------------------
+    try {
+        $stmtStaffReqs = $pdo->prepare(
+            "SELECT r.id, r.product_id, r.note, r.created_at,
+                    s.name AS staff_name,
+                    p.name AS product_name, p.units, p.category, p.icon_key
+             FROM staff_stock_requests r
+             INNER JOIN staff_accounts s ON r.staff_id = s.id
+             INNER JOIN products p ON r.product_id = p.id AND p.shop_owner_id = r.shop_owner_id
+             WHERE r.shop_owner_id = ?
+               AND r.created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
+             ORDER BY r.created_at DESC, r.id DESC
+             LIMIT 50"
+        );
+        $stmtStaffReqs->execute([$shopOwnerId]);
+        foreach ($stmtStaffReqs->fetchAll(PDO::FETCH_ASSOC) as $req) {
+            $reqId = (int)$req['id'];
+            $prodId = (int)$req['product_id'];
+            $units = (int)$req['units'];
+            $staffName = $req['staff_name'] ?? 'Staff';
+            $note = trim((string)($req['note'] ?? ''));
+            $body = "{$units} " . ($units === 1 ? 'unit' : 'units') . " left";
+            if ($note !== '') {
+                $body .= " · Note: {$note}";
+            }
+
+            $notifications[] = [
+                'key' => "staff_request:{$reqId}",
+                'type' => 'low_stock',
+                'title' => "{$staffName} asked to reorder: {$req['product_name']}",
+                'body' => $body,
+                'numbers_used' => [
+                    'units' => $units,
+                ],
+                'created_at' => $req['created_at'],
+                'created_for_date' => date('Y-m-d', strtotime((string)$req['created_at'])),
+                'product_id' => $prodId,
+                'product_name' => $req['product_name'],
+                'category' => $req['category'] ?? null,
+                'icon_key' => $req['icon_key'] ?? null,
+                'priority' => 0,
+                '_sort_id' => $reqId,
+            ];
+        }
+    } catch (Throwable $e) {
+        // Ignore if staff_stock_requests table has not been migrated yet
+    }
+
+    // -------------------------------------------------------------
     // 1. LIVE LOW-STOCK NOTIFICATIONS
     // -------------------------------------------------------------
     if ($lowStockEnabled) {
@@ -363,13 +413,16 @@ function get_shop_notifications(PDO $pdo, int $shopOwnerId, array $options = [])
         $finalItems[] = $item;
     }
 
-    // Sort: unread first, then by priority, then by key
+    // Sort: unread first, then by priority, then newest staff request / key
     usort($finalItems, function($a, $b) {
         if ($a['is_read'] !== $b['is_read']) {
             return $a['is_read'] ? 1 : -1;
         }
         if ($a['priority'] !== $b['priority']) {
             return $a['priority'] <=> $b['priority'];
+        }
+        if (isset($a['_sort_id'], $b['_sort_id'])) {
+            return $b['_sort_id'] <=> $a['_sort_id'];
         }
         return strcmp($a['key'], $b['key']);
     });
@@ -397,7 +450,7 @@ function get_shop_notifications(PDO $pdo, int $shopOwnerId, array $options = [])
 
     // Format output fields and remove internal priority key
     foreach ($pagedItems as &$it) {
-        unset($it['priority']);
+        unset($it['priority'], $it['_sort_id']);
         if (!empty($it['product_id'])) {
             $pid = (int)$it['product_id'];
             if (isset($productsMap[$pid])) {

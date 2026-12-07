@@ -2203,3 +2203,25 @@ Returns a read-only home summary for the logged-in staff member (or shop owner).
     }
   }
   ```
+
+### `POST staff/request_restock.php`
+Allows a staff member to send a low-stock reorder request to their shop owner. Allowed for `role = "staff"` tokens only.
+- **Headers**: `Authorization: Bearer <token>`
+- **Body**: `{ "product_id": 42, "note": "Need 2 boxes before weekend" }` (`note` is optional, HTML tags stripped, max 100 chars).
+- **Rate Limit**: 1 request per staff member per product per 12 hours (`429 RESTOCK_RATE_LIMITED`).
+- **Behaviour**: Saves to `staff_stock_requests`, triggers an FCM push via `PushNotifier` (`type: "low_stock"`), and surfaces in `notifications/list.php` with `key: "staff_request:<id>"`, `type: "low_stock"`, and newest-first ordering.
+- **Response 201**:
+  ```json
+  {
+    "status": true,
+    "success": true,
+    "message": "Restock request sent to owner.",
+    "data": {
+      "request_id": 5,
+      "product_id": 42,
+      "product_name": "Red Label Tea 250g",
+      "units": 2,
+      "note": "Need 2 boxes before weekend"
+    }
+  }
+  ```
