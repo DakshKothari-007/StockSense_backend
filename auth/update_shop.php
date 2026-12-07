@@ -80,18 +80,30 @@ if ($gstinProvided) {
     }
 }
 
-// Resolve user from token if available
-if ($userId <= 0 && $token) {
+// Resolve user from token if available (and block staff tokens)
+if ($token) {
     $tokenHash = hash('sha256', $token);
     $tokenStmt = $pdo->prepare("
-        SELECT user_id FROM tokens
+        SELECT user_id, COALESCE(role, 'owner') AS role FROM tokens
         WHERE token_hash = ? AND expires_at > NOW()
         LIMIT 1
     ");
     $tokenStmt->execute([$tokenHash]);
-    $tokenUserId = (int)$tokenStmt->fetchColumn();
-    if ($tokenUserId > 0) {
-        $userId = $tokenUserId;
+    $tokenRow = $tokenStmt->fetch(PDO::FETCH_ASSOC);
+    if ($tokenRow) {
+        if ($tokenRow['role'] === 'staff') {
+            http_response_code(403);
+            echo json_encode([
+                "status" => false,
+                "success" => false,
+                "error_code" => "FORBIDDEN_STAFF",
+                "message" => "Not allowed for staff"
+            ]);
+            exit;
+        }
+        if ($userId <= 0) {
+            $userId = (int)$tokenRow['user_id'];
+        }
     }
 }
 

@@ -27,6 +27,7 @@ require_once __DIR__ . "/../inventory/auth_helper.php";
 require_once __DIR__ . "/../includes/AvatarCatalog.php";
 
 $shopOwner = authenticateShopOwner($pdo);
+requireOwner($shopOwner);
 $shopOwnerId = (int)$shopOwner["id"];
 
 $rawBody = file_get_contents("php://input");

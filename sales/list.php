@@ -46,7 +46,7 @@ $isValidDate = function(string $date): bool {
     return $d && $d->format('Y-m-d') === $date;
 };
 
-$where = ["shop_owner_id = ?"];
+$where = ["s.shop_owner_id = ?"];
 $params = [$shopOwnerId];
 
 if ($fromDateRaw !== "") {
@@ -59,7 +59,7 @@ if ($fromDateRaw !== "") {
         ]);
         exit;
     }
-    $where[] = "sale_date >= ?";
+    $where[] = "s.sale_date >= ?";
     $params[] = $fromDateRaw . " 00:00:00";
 }
 
@@ -75,7 +75,7 @@ if ($toDateRaw !== "") {
     }
     // Half-open range: strictly before next day midnight
     $nextDay = date('Y-m-d', strtotime($toDateRaw . ' +1 day'));
-    $where[] = "sale_date < ?";
+    $where[] = "s.sale_date < ?";
     $params[] = $nextDay . " 00:00:00";
 }
 
@@ -93,7 +93,7 @@ $whereClause = implode(" AND ", $where);
 
 try {
     // 3. Count total matching bills
-    $countStmt = $pdo->prepare("SELECT COUNT(*) FROM sales WHERE {$whereClause}");
+    $countStmt = $pdo->prepare("SELECT COUNT(*) FROM sales s WHERE {$whereClause}");
     $countStmt->execute($params);
     $totalBills = (int)$countStmt->fetchColumn();
     $totalPages = $totalBills > 0 ? (int)ceil($totalBills / $limit) : 1;
@@ -104,10 +104,12 @@ try {
     $listParams[] = $offset;
 
     $listStmt = $pdo->prepare("
-        SELECT id, bill_no, sale_date, total_amount, bundle_discount, notes, created_at
-        FROM sales
+        SELECT s.id, s.bill_no, s.sale_date, s.total_amount, s.bundle_discount, s.notes, s.created_at,
+               s.created_by_staff_id, st.name AS staff_name
+        FROM sales s
+        LEFT JOIN staff_accounts st ON s.created_by_staff_id = st.id
         WHERE {$whereClause}
-        ORDER BY sale_date DESC, id DESC
+        ORDER BY s.sale_date DESC, s.id DESC
         LIMIT ? OFFSET ?
     ");
     // Bind int parameters for MySQL limit & offset
@@ -170,6 +172,9 @@ try {
             "total_amount" => (float)$b["total_amount"],
             "bundle_discount" => (float)($b["bundle_discount"] ?? 0.0),
             "notes" => $b["notes"],
+            "created_by_staff_id" => $b["created_by_staff_id"] !== null ? (int)$b["created_by_staff_id"] : null,
+            "staff_name" => $b["staff_name"] ?? null,
+            "billed_by" => $b["staff_name"] ?? "Owner",
             "item_count" => count($items),
             "total_quantity" => (int)$totalQty,
             "items" => $items

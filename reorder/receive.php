@@ -66,13 +66,14 @@ try {
     }
 
     // 2. Rule 4: Atomic status update first
-    // UPDATE purchase_orders SET status='received', received_at=NOW() WHERE id=? AND shop_owner_id=? AND status='placed'
+    // UPDATE purchase_orders SET status='received', received_at=NOW(), received_by_staff_id=? WHERE id=? AND shop_owner_id=? AND status='placed'
+    $receivedByStaffId = isStaffAuth($owner) ? (int)$owner["staff_id"] : null;
     $updateOrderStmt = $pdo->prepare("
         UPDATE purchase_orders 
-        SET status = 'received', received_at = NOW() 
+        SET status = 'received', received_at = NOW(), received_by_staff_id = ?
         WHERE id = ? AND shop_owner_id = ? AND status = 'placed'
     ");
-    $updateOrderStmt->execute([$orderId, $shopOwnerId]);
+    $updateOrderStmt->execute([$receivedByStaffId, $orderId, $shopOwnerId]);
 
     if ($updateOrderStmt->rowCount() === 0) {
         $pdo->rollBack();
@@ -151,18 +152,24 @@ try {
     $oStmt->execute([$orderId]);
     $orderMeta = $oStmt->fetch(PDO::FETCH_ASSOC);
 
+    $responseData = [
+        "order_id" => $orderId,
+        "order_no" => $orderMeta["order_no"],
+        "status" => "received",
+        "received_at" => $orderMeta["received_at"],
+        "total_products_updated" => count($updatedStockList),
+        "updated_products" => $updatedStockList
+    ];
+    if ($receivedByStaffId !== null) {
+        $responseData["received_by_staff_id"] = $receivedByStaffId;
+        $responseData["received_by_name"] = $owner["staff_name"] ?? null;
+    }
+
     http_response_code(200);
     echo json_encode([
         "status" => true,
         "message" => "Purchase order successfully marked as received. Stock quantities added to inventory.",
-        "data" => [
-            "order_id" => $orderId,
-            "order_no" => $orderMeta["order_no"],
-            "status" => "received",
-            "received_at" => $orderMeta["received_at"],
-            "total_products_updated" => count($updatedStockList),
-            "updated_products" => $updatedStockList
-        ]
+        "data" => $responseData
     ]);
 
 } catch (Throwable $e) {

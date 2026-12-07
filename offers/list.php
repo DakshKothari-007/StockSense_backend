@@ -27,6 +27,7 @@ require_once __DIR__ . "/../inventory/auth_helper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
+requireOwner($owner);
 $shopOwnerId = (int)$owner["id"];
 
 $statusFilter = isset($_GET["status"]) ? strtolower(trim($_GET["status"])) : null;

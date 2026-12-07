@@ -16,6 +16,7 @@ require_once __DIR__ . "/SpreadsheetReader.php";
 require_once __DIR__ . "/ColumnMatcher.php";
 
 $owner = authenticateShopOwner($pdo);
+requireOwner($owner);
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     http_response_code(405);

@@ -36,6 +36,7 @@ require_once __DIR__ . "/../settings/settings_helper.php";
 require_once __DIR__ . "/../includes/IconClassifier.php";
 
 $owner = authenticateShopOwner($pdo);
+requireOwner($owner);
 $ownerId = (int)$owner['id'];
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {

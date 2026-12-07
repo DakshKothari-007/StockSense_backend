@@ -29,6 +29,7 @@ require_once __DIR__ . "/settings_helper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
+requireOwner($owner);
 $shopOwnerId = (int)$owner["id"];
 
 $rawInput = file_get_contents("php://input");

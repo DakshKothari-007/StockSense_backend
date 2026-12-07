@@ -14,6 +14,7 @@ require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../inventory/auth_helper.php";
 
 $owner = authenticateShopOwner($pdo);
+requireOwner($owner);
 
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     http_response_code(405);

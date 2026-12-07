@@ -26,6 +26,7 @@ require_once __DIR__ . "/../inventory/auth_helper.php";
 require_once __DIR__ . "/notifications_helper.php";
 
 $shopOwner = authenticateShopOwner($pdo);
+requireOwner($shopOwner);
 $shopOwnerId = (int)$shopOwner["id"];
 
 try {

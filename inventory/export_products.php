@@ -26,6 +26,7 @@ require_once __DIR__ . "/auth_helper.php";
 require_once __DIR__ . "/../config/rate_limiter.php";
 
 $owner = authenticateShopOwner($pdo);
+requireOwner($owner);
 $shopOwnerId = (int)$owner["id"];
 
 // Rate limit: 10 exports per hour (60 minutes) per shop

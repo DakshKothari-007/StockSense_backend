@@ -23,6 +23,7 @@ if ($_SERVER["REQUEST_METHOD"] !== "POST") {
 require_once __DIR__ . "/auth_helper.php";
 require_once __DIR__ . "/../includes/IconClassifier.php";
 $owner = authenticateShopOwner($pdo);
+requireOwner($owner);
 $shopOwnerId = (int)$owner["id"];
 
 $data = json_decode(file_get_contents("php://input"), true);

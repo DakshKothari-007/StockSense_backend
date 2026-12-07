@@ -100,8 +100,9 @@ try {
             ORDER BY poi.id ASC
         ");
         $itemsStmt->execute($orderIds);
+        $isStaff = isStaffAuth($owner);
         while ($row = $itemsStmt->fetch(PDO::FETCH_ASSOC)) {
-            $itemsByOrder[(int)$row["purchase_order_id"]][] = [
+            $item = [
                 "item_id" => (int)$row["id"],
                 "product_id" => (int)$row["product_id"],
                 "name" => $row["product_name"],
@@ -114,6 +115,10 @@ try {
                 "line_estimated_cost" => ($row["line_estimated_cost"] !== null) ? (float)$row["line_estimated_cost"] : null,
                 "current_stock" => ($row["current_stock"] !== null) ? (int)$row["current_stock"] : null
             ];
+            if ($isStaff) {
+                unset($item["cost_price"], $item["line_estimated_cost"]);
+            }
+            $itemsByOrder[(int)$row["purchase_order_id"]][] = $item;
         }
     }
 
@@ -127,7 +132,7 @@ try {
         $firstProductCategory = $firstItem ? $firstItem["category"] : null;
         $firstProductIcon = $firstItem ? ($firstItem["icon_key"] ?? null) : null;
 
-        $formattedOrders[] = [
+        $orderEntry = [
             "id" => $oid,
             "order_no" => $o["order_no"],
             "status" => $o["status"],
@@ -142,6 +147,10 @@ try {
             "first_product_icon" => $firstProductIcon,
             "items" => $items
         ];
+        if (isStaffAuth($owner)) {
+            unset($orderEntry["total_estimated_cost"]);
+        }
+        $formattedOrders[] = $orderEntry;
     }
 
     http_response_code(200);

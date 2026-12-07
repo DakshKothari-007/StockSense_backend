@@ -29,6 +29,7 @@ require_once __DIR__ . "/../insights/slow_moving_helper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
+requireOwner($owner);
 $ownerId = (int)$owner['id'];
 
 // Load Shop Settings (Dashboard Integration)

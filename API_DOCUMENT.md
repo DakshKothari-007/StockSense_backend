@@ -2101,3 +2101,105 @@ Previews active bundle offers applicable to a cart without creating a sale or mo
 - Accepts optional `"removed_offer_ids": [ ... ]` (array of offer IDs opted out by the cashier for this bill).
 - Server applies remaining active bundle offers for the shop and stores net paid `total_amount`, `bundle_discount`, and `applied_offers_json` on `sales`.
 - Response `data` includes `"subtotal"`, `"bundle_discount"`, `"total_amount"`, and `"applied_offers"`.
+
+---
+
+## Staff Accounts & Role-Based Access (Web Only)
+
+Staff accounts belong to a single shop owner (`owner_account`) and authenticate with a username and 6-digit PIN for limited web POS/inventory/receiving access.
+
+### `POST auth/staff_login.php`
+Authenticates a staff member using their username and 6-digit PIN. Issues a 12-hour Bearer token with `role = "staff"`.
+- **Body**: `{ "username": "raju.pos", "pin": "123456" }`
+- **Validation**: `username` must match `/^[a-z0-9._]{3,20}$/`; `pin` must be 6 digits (`/^\d{6}$/`).
+- **Security**:
+  - Same `401` message (`"Invalid username or PIN."`) for unknown username or wrong PIN.
+  - 5 consecutive wrong PINs lock the username for 5 minutes (`429 ACCOUNT_LOCKED`).
+  - IP-based rate limiting via `rate_limits` (`429 RATE_LIMIT_EXCEEDED`).
+  - Disabled staff (`status = 'disabled'`) receive `403 ACCOUNT_DISABLED`.
+- **Response 200**:
+  ```json
+  {
+    "success": true,
+    "status": true,
+    "message": "Login successful.",
+    "token": "...",
+    "expires_at": "2026-12-07 20:00:00",
+    "role": "staff",
+    "staff_id": 1,
+    "staff_name": "Raju Cashier",
+    "shop_name": "My Shop",
+    "user": {
+      "id": 10,
+      "staff_id": 1,
+      "full_name": "Raju Cashier",
+      "name": "Raju Cashier",
+      "username": "raju.pos",
+      "shop_name": "My Shop",
+      "store_id": "GB-BLR-0010",
+      "location": "...",
+      "store_type": "...",
+      "currency": "INR",
+      "role": "staff"
+    }
+  }
+  ```
+
+### `GET auth/me.php`
+Returns the authenticated caller's session identity (`role`: `"owner"` or `"staff"`, `shop_owner_id`, `shop_name`, `staff_id`, `name`, `username`). Allowed for both owners and staff.
+
+### Owner Staff Management (Owner Only — `403` for Staff)
+- **`POST staff/create.php`**: Creates a staff account (`name`, `username`, `pin`). Enforces max 10 staff per shop (`422 STAFF_LIMIT_REACHED`) and global username uniqueness (`409 USERNAME_TAKEN`). Never returns `pin` or `pin_hash`.
+- **`GET staff/list.php`**: Lists all staff accounts for the authenticated shop (`id`, `name`, `username`, `status`, `failed_attempts`, `locked_until`, `created_at`, `last_login_at`). Never returns `pin` or `pin_hash`.
+- **`POST/PATCH staff/update.php`**: Updates a staff member's `name`, `status` (`active`/`disabled`), or resets `pin` (6 digits). Disabling a staff member immediately revokes all their active tokens.
+
+### Staff Access Rules & Data Hiding
+- **Allowed for `role = "staff"`**:
+  - `auth/staff_login.php`, `auth/logout.php`, `auth/me.php`
+  - `sales/create.php` (records `created_by_staff_id`), `sales/preview_offers.php`, `sales/list.php` (includes `staff_name` / `billed_by`), `sales/summary.php`
+  - `inventory/get_products.php`, `inventory/get_product_detail.php` (read-only; `cost_price`, `raw_cost_price`, `estimatedCost` omitted)
+  - `reorder/orders.php` (`total_estimated_cost`, `cost_price`, `line_estimated_cost` omitted), `reorder/receive.php` (records `received_by_staff_id`)
+- **Denied (`403 Not allowed for staff`)**: All `ai/*`, `dashboard/*`, `import/*`, `insights/*`, `offers/*`, `notifications/*`, `settings/*`, `staff/*`, `inventory/add_product.php`, `inventory/update_product.php`, `inventory/delete_product.php`, `inventory/export_products.php`, `inventory/import_inventory.php`, `reorder/list.php`, `reorder/create_order.php`, `reorder/cancel.php`, `reorder/delete.php`, `sales/import.php`, `sales/product_history.php`, `auth/profile.php`, `auth/update_profile.php`, `auth/update_shop.php`, `auth/update_avatar.php`, `auth/remove_avatar.php`, `auth/delete_account.php`, `auth/change_password.php`, `auth/get_settings.php`, `auth/update_settings.php`.
+
+### `GET staff/home.php`
+Returns a read-only home summary for the logged-in staff member (or shop owner). Allowed for both `role = "staff"` and `role = "owner"`. Never includes `cost_price`, `profit`, `margin`, or trend data.
+- **Headers**: `Authorization: Bearer <token>`
+- **Response 200**:
+  ```json
+  {
+    "status": true,
+    "success": true,
+    "message": "Staff home summary retrieved successfully.",
+    "data": {
+      "role": "staff",
+      "staff_name": "Raju Cashier",
+      "shop_name": "My Shop",
+      "my_sales_today": {
+        "bill_count": 3,
+        "total_amount": 420.0
+      },
+      "my_recent_bills": [
+        {
+          "id": 15,
+          "bill_no": "INV-000015",
+          "sale_date": "2026-12-07 09:15:00",
+          "time": "09:15 AM",
+          "total_amount": 150.0,
+          "item_count": 2
+        }
+      ],
+      "open_orders_count": 1,
+      "low_stock": [
+        {
+          "id": 42,
+          "name": "Red Label Tea 250g",
+          "sku": "SKU-TEA-1",
+          "category": "Beverages",
+          "icon_key": "tea",
+          "units": 2,
+          "min_stock": 10
+        }
+      ]
+    }
+  }
+  ```

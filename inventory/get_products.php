@@ -91,7 +91,7 @@ try {
             $statusColorHex = 0xFF98621A;
         }
 
-        $formattedProducts[] = [
+        $item = [
             "id" => (string)$row["id"],
             "name" => $row["name"],
             "sku" => $row["sku"],
@@ -111,6 +111,10 @@ try {
             "created_at" => $row["created_at"],
             "updated_at" => $row["updated_at"]
         ];
+        if (isStaffAuth($owner)) {
+            unset($item["cost_price"], $item["raw_cost_price"]);
+        }
+        $formattedProducts[] = $item;
     }
 
     http_response_code(200);

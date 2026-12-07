@@ -7,7 +7,7 @@ error_reporting(E_ALL);
 ini_set('log_errors', '1');
 
 $host = "localhost";
-$dbname = "stocksense";
+$dbname = getenv('STOCKSENSE_DB_NAME') ?: "stocksense";
 $username = "root";
 $password = ""; // Default XAMPP configuration
 

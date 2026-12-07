@@ -24,6 +24,7 @@ require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../inventory/auth_helper.php";
 
 $owner = authenticateShopOwner($pdo);
+requireOwner($owner);
 $shopId = (int)$owner["id"];
 
 $raw = file_get_contents("php://input");

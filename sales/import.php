@@ -27,6 +27,7 @@ require_once __DIR__ . "/../inventory/auth_helper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
+requireOwner($owner);
 $shopOwnerId = (int)$owner["id"];
 
 // 1. Determine deduct_stock parameter (Rule 4: default false)

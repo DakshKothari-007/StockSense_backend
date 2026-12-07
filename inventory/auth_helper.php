@@ -66,9 +66,16 @@ function authenticateShopOwner(PDO $pdo): array {
                 o.avatar_seed,
                 o.avatar_options,
                 o.email,
-                t.expires_at
+                t.expires_at,
+                COALESCE(t.role, 'owner') AS role,
+                t.staff_id,
+                s.name AS staff_name,
+                s.username AS staff_username,
+                s.status AS staff_status,
+                s.shop_owner_id AS staff_shop_owner_id
             FROM tokens t
             INNER JOIN owner_account o ON t.user_id = o.id
+            LEFT JOIN staff_accounts s ON t.staff_id = s.id
             WHERE t.token_hash = ? AND t.expires_at > NOW()
             LIMIT 1
         ");
@@ -85,6 +92,30 @@ function authenticateShopOwner(PDO $pdo): array {
             exit;
         }
 
+        if (($owner['role'] ?? 'owner') === 'staff') {
+            if (
+                empty($owner['staff_id']) ||
+                ($owner['staff_status'] ?? '') !== 'active' ||
+                (int)($owner['staff_shop_owner_id'] ?? 0) !== (int)$owner['id']
+            ) {
+                http_response_code(401);
+                echo json_encode([
+                    "status" => false,
+                    "message" => "Unauthorized: Staff account is inactive or invalid.",
+                    "data" => (object)[]
+                ]);
+                exit;
+            }
+            $owner['staff_id'] = (int)$owner['staff_id'];
+        } else {
+            $owner['role'] = 'owner';
+            $owner['staff_id'] = null;
+            $owner['staff_name'] = null;
+            $owner['staff_username'] = null;
+        }
+
+        unset($owner['staff_status'], $owner['staff_shop_owner_id']);
+
         return $owner;
 
     } catch (Throwable $e) {
@@ -97,4 +128,34 @@ function authenticateShopOwner(PDO $pdo): array {
         ]);
         exit;
     }
+}
+
+/**
+ * Rejects staff tokens with HTTP 403. Use on all owner-only endpoints.
+ *
+ * @param array $auth Return value of authenticateShopOwner($pdo)
+ * @return void
+ */
+function requireOwner(array $auth): void {
+    if (($auth['role'] ?? 'owner') === 'staff') {
+        http_response_code(403);
+        echo json_encode([
+            "status" => false,
+            "success" => false,
+            "error_code" => "FORBIDDEN_STAFF",
+            "message" => "Not allowed for staff",
+            "data" => (object)[]
+        ]);
+        exit;
+    }
+}
+
+/**
+ * Returns true when the authenticated caller is a staff account.
+ *
+ * @param array $auth
+ * @return bool
+ */
+function isStaffAuth(array $auth): bool {
+    return ($auth['role'] ?? 'owner') === 'staff';
 }

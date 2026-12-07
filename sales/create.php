@@ -283,11 +283,12 @@ try {
     }
 
     // 7. Insert into sales
+    $createdByStaffId = isStaffAuth($owner) ? (int)$owner["staff_id"] : null;
     $insertSale = $pdo->prepare("
-        INSERT INTO sales (shop_owner_id, bill_no, source, sale_date, total_amount, bundle_discount, applied_offers_json, notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO sales (shop_owner_id, bill_no, source, created_by_staff_id, sale_date, total_amount, bundle_discount, applied_offers_json, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ");
-    $insertSale->execute([$shopOwnerId, $billNo, $source, $saleDate, $totalAmount, $bundleDiscount, $appliedOffersJson, $notes]);
+    $insertSale->execute([$shopOwnerId, $billNo, $source, $createdByStaffId, $saleDate, $totalAmount, $bundleDiscount, $appliedOffersJson, $notes]);
     $saleId = (int)$pdo->lastInsertId();
 
     // 8. Insert into sales_items
@@ -316,24 +317,31 @@ try {
         error_log("Sale create push notification error: " . $pushEx->getMessage());
     }
 
+    $responseData = [
+        "sale_id" => $saleId,
+        "bill_no" => $billNo,
+        "source" => $source,
+        "sale_date" => $saleDate,
+        "total_items" => count($processedItems),
+        "total_quantity" => array_sum(array_column($processedItems, "quantity")),
+        "subtotal" => $subtotal,
+        "bundle_discount" => $bundleDiscount,
+        "total_amount" => $totalAmount,
+        "applied_offers" => $appliedOffers,
+        "notes" => $notes,
+        "items" => $processedItems
+    ];
+    if ($createdByStaffId !== null) {
+        $responseData["created_by_staff_id"] = $createdByStaffId;
+        $responseData["staff_name"] = $owner["staff_name"] ?? null;
+        $responseData["billed_by"] = $owner["staff_name"] ?? null;
+    }
+
     http_response_code(201);
     echo json_encode([
         "status" => true,
         "message" => "Sale bill recorded successfully and inventory stock updated.",
-        "data" => [
-            "sale_id" => $saleId,
-            "bill_no" => $billNo,
-            "source" => $source,
-            "sale_date" => $saleDate,
-            "total_items" => count($processedItems),
-            "total_quantity" => array_sum(array_column($processedItems, "quantity")),
-            "subtotal" => $subtotal,
-            "bundle_discount" => $bundleDiscount,
-            "total_amount" => $totalAmount,
-            "applied_offers" => $appliedOffers,
-            "notes" => $notes,
-            "items" => $processedItems
-        ]
+        "data" => $responseData
     ]);
 
 } catch (Throwable $e) {

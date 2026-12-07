@@ -25,6 +25,7 @@ require_once __DIR__ . "/../inventory/auth_helper.php";
 require_once __DIR__ . "/../includes/AiEngine.php";
 
 $owner = authenticateShopOwner($pdo);
+requireOwner($owner);
 $shopId = (int)$owner["id"];
 
 try {

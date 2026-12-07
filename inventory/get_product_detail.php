@@ -176,6 +176,10 @@ try {
         "updated_at" => $product["updated_at"]
     ];
 
+    if (isStaffAuth($owner)) {
+        unset($productData["cost_price"], $productData["raw_cost_price"], $productData["estimatedCost"]);
+    }
+
     $data = array_merge($productData, [
         "product" => $productData
     ]);
