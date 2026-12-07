@@ -87,6 +87,20 @@ try {
     if (!$idxOwnerStatus->fetch()) {
         $pdo->exec("ALTER TABLE `staff_accounts` ADD KEY `idx_staff_owner_status` (`shop_owner_id`, `status`)");
         echo " - Added index 'idx_staff_owner_status' on 'staff_accounts'.\n";
+    } else {
+        echo " - Index 'idx_staff_owner_status' already exists on 'staff_accounts'.\n";
+    }
+
+    // Ensure foreign key to owner_account exists
+    $fkStaffOwner = $pdo->query("
+        SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'staff_accounts' AND CONSTRAINT_NAME = 'fk_staff_shop_owner'
+    ");
+    if (!$fkStaffOwner->fetch()) {
+        $pdo->exec("ALTER TABLE `staff_accounts` ADD CONSTRAINT `fk_staff_shop_owner` FOREIGN KEY (`shop_owner_id`) REFERENCES `owner_account` (`id`) ON DELETE CASCADE");
+        echo " - Added foreign key 'fk_staff_shop_owner' on 'staff_accounts'.\n";
+    } else {
+        echo " - Foreign key 'fk_staff_shop_owner' already exists on 'staff_accounts'.\n";
     }
 
     // Handle legacy 'email' and 'password_hash' columns safely

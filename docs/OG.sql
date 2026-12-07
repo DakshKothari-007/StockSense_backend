@@ -245,6 +245,7 @@ CREATE TABLE `purchase_orders` (
   `total_items` int(11) NOT NULL DEFAULT 0,
   `total_units` int(11) NOT NULL DEFAULT 0,
   `received_at` datetime DEFAULT NULL,
+  `received_by_staff_id` int(10) UNSIGNED DEFAULT NULL,
   `notes` varchar(255) DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
@@ -330,6 +331,7 @@ CREATE TABLE `sales` (
   `shop_owner_id` int(10) UNSIGNED NOT NULL,
   `bill_no` varchar(50) NOT NULL,
   `source` varchar(20) NOT NULL DEFAULT 'app',
+  `created_by_staff_id` int(10) UNSIGNED DEFAULT NULL,
   `sale_date` datetime NOT NULL DEFAULT current_timestamp(),
   `total_amount` decimal(10,2) NOT NULL DEFAULT 0.00,
   `bundle_discount` decimal(10,2) NOT NULL DEFAULT 0.00,
@@ -355,6 +357,29 @@ CREATE TABLE `sales_items` (
 
 -- --------------------------------------------------------
 
+--
+-- Table structure for table `staff_accounts`
+--
+
+CREATE TABLE `staff_accounts` (
+  `id` int(10) UNSIGNED NOT NULL,
+  `shop_owner_id` int(10) UNSIGNED NOT NULL,
+  `name` varchar(100) NOT NULL,
+  `username` varchar(20) NOT NULL,
+  `pin_hash` varchar(255) NOT NULL,
+  `status` enum('active','disabled') NOT NULL DEFAULT 'active',
+  `failed_attempts` tinyint(3) UNSIGNED NOT NULL DEFAULT 0,
+  `locked_until` datetime DEFAULT NULL,
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `last_login_at` datetime DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `staff_stock_requests`
+--
+
 CREATE TABLE `staff_stock_requests` (
   `id` int(10) UNSIGNED NOT NULL,
   `shop_owner_id` int(10) UNSIGNED NOT NULL,
@@ -373,6 +398,8 @@ CREATE TABLE `staff_stock_requests` (
 CREATE TABLE `tokens` (
   `id` int(10) UNSIGNED NOT NULL,
   `user_id` int(10) UNSIGNED NOT NULL,
+  `staff_id` int(10) UNSIGNED DEFAULT NULL,
+  `role` enum('owner','staff') NOT NULL DEFAULT 'owner',
   `token_hash` char(64) NOT NULL,
   `expires_at` datetime NOT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp()
@@ -516,7 +543,8 @@ ALTER TABLE `products`
 ALTER TABLE `purchase_orders`
   ADD PRIMARY KEY (`id`),
   ADD UNIQUE KEY `unique_shop_order` (`shop_owner_id`,`order_no`),
-  ADD KEY `idx_orders_owner_status` (`shop_owner_id`,`status`);
+  ADD KEY `idx_orders_owner_status` (`shop_owner_id`,`status`),
+  ADD KEY `idx_po_received_staff_id` (`received_by_staff_id`);
 
 --
 -- Indexes for table `purchase_order_items`
@@ -556,7 +584,8 @@ ALTER TABLE `recommendation_responses`
 ALTER TABLE `sales`
   ADD PRIMARY KEY (`id`),
   ADD UNIQUE KEY `unique_shop_bill` (`shop_owner_id`,`bill_no`),
-  ADD KEY `idx_sales_owner_date` (`shop_owner_id`,`sale_date`);
+  ADD KEY `idx_sales_owner_date` (`shop_owner_id`,`sale_date`),
+  ADD KEY `idx_sales_staff_id` (`created_by_staff_id`);
 
 --
 -- Indexes for table `sales_items`
@@ -567,6 +596,17 @@ ALTER TABLE `sales_items`
   ADD KEY `idx_sales_items_product` (`product_id`),
   ADD KEY `idx_sale_product` (`sale_id`,`product_id`);
 
+--
+-- Indexes for table `staff_accounts`
+--
+ALTER TABLE `staff_accounts`
+  ADD PRIMARY KEY (`id`),
+  ADD UNIQUE KEY `unique_staff_username` (`username`),
+  ADD KEY `idx_staff_owner_status` (`shop_owner_id`,`status`);
+
+--
+-- Indexes for table `staff_stock_requests`
+--
 ALTER TABLE `staff_stock_requests`
   ADD PRIMARY KEY (`id`),
   ADD KEY `idx_ssr_owner_product_created` (`shop_owner_id`,`product_id`,`created_at`),
@@ -578,7 +618,8 @@ ALTER TABLE `staff_stock_requests`
 ALTER TABLE `tokens`
   ADD PRIMARY KEY (`id`),
   ADD UNIQUE KEY `idx_token_hash` (`token_hash`),
-  ADD KEY `idx_token_user_id` (`user_id`);
+  ADD KEY `idx_token_user_id` (`user_id`),
+  ADD KEY `idx_token_staff_id` (`staff_id`);
 
 --
 -- Indexes for table `user_settings`
@@ -705,6 +746,15 @@ ALTER TABLE `sales`
 ALTER TABLE `sales_items`
   MODIFY `id` int(10) UNSIGNED NOT NULL AUTO_INCREMENT;
 
+--
+-- AUTO_INCREMENT for table `staff_accounts`
+--
+ALTER TABLE `staff_accounts`
+  MODIFY `id` int(10) UNSIGNED NOT NULL AUTO_INCREMENT;
+
+--
+-- AUTO_INCREMENT for table `staff_stock_requests`
+--
 ALTER TABLE `staff_stock_requests`
   MODIFY `id` int(10) UNSIGNED NOT NULL AUTO_INCREMENT;
 
@@ -754,6 +804,7 @@ ALTER TABLE `products`
 -- Constraints for table `purchase_orders`
 --
 ALTER TABLE `purchase_orders`
+  ADD CONSTRAINT `fk_po_received_staff` FOREIGN KEY (`received_by_staff_id`) REFERENCES `staff_accounts` (`id`) ON DELETE SET NULL,
   ADD CONSTRAINT `fk_po_shop_owner` FOREIGN KEY (`shop_owner_id`) REFERENCES `owner_account` (`id`) ON DELETE CASCADE;
 
 --
@@ -773,7 +824,8 @@ ALTER TABLE `recommendation_responses`
 -- Constraints for table `sales`
 --
 ALTER TABLE `sales`
-  ADD CONSTRAINT `fk_sales_shop_owner` FOREIGN KEY (`shop_owner_id`) REFERENCES `owner_account` (`id`) ON DELETE CASCADE;
+  ADD CONSTRAINT `fk_sales_shop_owner` FOREIGN KEY (`shop_owner_id`) REFERENCES `owner_account` (`id`) ON DELETE CASCADE,
+  ADD CONSTRAINT `fk_sales_staff` FOREIGN KEY (`created_by_staff_id`) REFERENCES `staff_accounts` (`id`) ON DELETE SET NULL;
 
 --
 -- Constraints for table `sales_items`
@@ -782,14 +834,25 @@ ALTER TABLE `sales_items`
   ADD CONSTRAINT `fk_sales_items_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`),
   ADD CONSTRAINT `fk_sales_items_sale` FOREIGN KEY (`sale_id`) REFERENCES `sales` (`id`) ON DELETE CASCADE;
 
+--
+-- Constraints for table `staff_accounts`
+--
+ALTER TABLE `staff_accounts`
+  ADD CONSTRAINT `fk_staff_shop_owner` FOREIGN KEY (`shop_owner_id`) REFERENCES `owner_account` (`id`) ON DELETE CASCADE;
+
+--
+-- Constraints for table `staff_stock_requests`
+--
 ALTER TABLE `staff_stock_requests`
   ADD CONSTRAINT `fk_ssr_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE CASCADE,
-  ADD CONSTRAINT `fk_ssr_shop_owner` FOREIGN KEY (`shop_owner_id`) REFERENCES `owner_account` (`id`) ON DELETE CASCADE;
+  ADD CONSTRAINT `fk_ssr_shop_owner` FOREIGN KEY (`shop_owner_id`) REFERENCES `owner_account` (`id`) ON DELETE CASCADE,
+  ADD CONSTRAINT `fk_ssr_staff` FOREIGN KEY (`staff_id`) REFERENCES `staff_accounts` (`id`) ON DELETE CASCADE;
 
 --
 -- Constraints for table `tokens`
 --
 ALTER TABLE `tokens`
+  ADD CONSTRAINT `fk_tokens_staff` FOREIGN KEY (`staff_id`) REFERENCES `staff_accounts` (`id`) ON DELETE CASCADE,
   ADD CONSTRAINT `fk_tokens_user` FOREIGN KEY (`user_id`) REFERENCES `owner_account` (`id`) ON DELETE CASCADE;
 
 --

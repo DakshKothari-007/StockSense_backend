@@ -59,12 +59,16 @@ try {
     if (!$idx1->fetch()) {
         $pdo->exec("ALTER TABLE `staff_stock_requests` ADD KEY `idx_ssr_owner_product_created` (`shop_owner_id`, `product_id`, `created_at`)");
         echo " - Added index 'idx_ssr_owner_product_created' on 'staff_stock_requests'.\n";
+    } else {
+        echo " - Index 'idx_ssr_owner_product_created' already exists on 'staff_stock_requests'.\n";
     }
 
     $idx2 = $pdo->query("SHOW INDEX FROM `staff_stock_requests` WHERE Key_name = 'idx_ssr_staff_product_created'");
     if (!$idx2->fetch()) {
         $pdo->exec("ALTER TABLE `staff_stock_requests` ADD KEY `idx_ssr_staff_product_created` (`staff_id`, `product_id`, `created_at`)");
         echo " - Added index 'idx_ssr_staff_product_created' on 'staff_stock_requests'.\n";
+    } else {
+        echo " - Index 'idx_ssr_staff_product_created' already exists on 'staff_stock_requests'.\n";
     }
 
     $fks = [
@@ -81,6 +85,8 @@ try {
         if (!$fkStmt->fetch()) {
             $pdo->exec("ALTER TABLE `staff_stock_requests` ADD CONSTRAINT `{$fkName}` {$fkDef}");
             echo " - Added foreign key '{$fkName}' on 'staff_stock_requests'.\n";
+        } else {
+            echo " - Foreign key '{$fkName}' already exists on 'staff_stock_requests'.\n";
         }
     }
 
