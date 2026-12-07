@@ -72,9 +72,17 @@ try {
     }
     $rootPdo->exec($ogSql);
 
-    // 2. Start isolated PHP built-in server pointing to STOCKSENSE_DB_NAME=$testDb
+    // Apply Migration 12 on the throwaway test DB (safe even if OG.sql already includes it)
     $backendDir = realpath(__DIR__ . '/..');
     $phpBin = PHP_BINARY;
+    $migOut = [];
+    $migExit = 0;
+    exec("set STOCKSENSE_DB_NAME={$testDb}&& \"{$phpBin}\" \"{$backendDir}/migrations/12_add_staff_accounts.php\" 2>&1", $migOut, $migExit);
+    if ($migExit !== 0) {
+        throw new RuntimeException("Migration 12 failed on test DB: " . implode("\n", $migOut));
+    }
+
+    // 2. Start isolated PHP built-in server pointing to STOCKSENSE_DB_NAME=$testDb
     $cmd = "set STOCKSENSE_DB_NAME={$testDb}&& \"{$phpBin}\" -S 127.0.0.1:{$port} -t \"{$backendDir}\"";
     $descriptors = [
         0 => ['pipe', 'r'],
