@@ -4,7 +4,7 @@
  * Automated Test Suite for StockSense Server-Side Icon Classification
  * 
  * Verifies:
- * 1. Catalog loading and validation of 304 allowed keys.
+ * 1. Catalog loading and validation of 305 allowed keys.
  * 2. Step 1: Keyword rules for English produce, FMCG brands, Hindi, Tamil, and typos.
  * 3. Step 2: AI classification with mock model:
  *    - Unknown product name resolved by AI.
@@ -90,7 +90,8 @@ $catalog = IconClassifier::getCatalog();
 $allowedKeys = IconClassifier::getAllowedKeys();
 
 assertCheck("1a. Catalog contains 300+ items", count($catalog) >= 300, "(" . count($catalog) . ")");
-assertCheck("1b. Exactly 304 unique allowed keys", count($allowedKeys) === 304, "(" . count($allowedKeys) . ")");
+assertCheck("1b. Exactly 305 unique allowed keys", count($allowedKeys) === 305, "(" . count($allowedKeys) . ")");
+assertCheck("1b2. 'jar' is a valid catalog key", IconClassifier::isValidKey('jar'));
 assertCheck("1c. 'apple' is a valid catalog key", IconClassifier::isValidKey('apple'));
 assertCheck("1d. 'milk_bottle' is a valid catalog key", IconClassifier::isValidKey('milk_bottle'));
 assertCheck("1e. 'honey' is a valid catalog key", IconClassifier::isValidKey('honey'));

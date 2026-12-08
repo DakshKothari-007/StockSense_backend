@@ -4,7 +4,7 @@
  * IconClassifier: Server-side product icon classification for supermarket retail products.
  * 
  * Pipeline:
- *  Step 1: In-memory keyword and token matching against the shared product icon catalog (304 items).
+ *  Step 1: In-memory keyword and token matching against the shared product icon catalog (305 items).
  *  Step 2: If unmatched or low confidence (< 0.50), queries the local Ollama AI model with strict prompt.
  * 
  * Guarantees:
@@ -47,7 +47,7 @@ class IconClassifier {
     }
 
     /**
-     * Loads the shared JSON product icon catalog (304 supermarket items).
+     * Loads the shared JSON product icon catalog (305 supermarket items).
      */
     public static function getCatalog(): array {
         if (self::$catalog !== null) {
