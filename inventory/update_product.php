@@ -53,10 +53,10 @@ if ($productId <= 0 && $lookupSku === "") {
 try {
     // 1. Verify existence and ownership
     if ($productId > 0) {
-        $checkStmt = $pdo->prepare("SELECT id, sku FROM products WHERE id = ? AND shop_owner_id = ? LIMIT 1");
+        $checkStmt = $pdo->prepare("SELECT id, sku, name, category, units, min_stock_threshold, icon_key, icon_is_manual FROM products WHERE id = ? AND shop_owner_id = ? LIMIT 1");
         $checkStmt->execute([$productId, $shopOwnerId]);
     } else {
-        $checkStmt = $pdo->prepare("SELECT id, sku FROM products WHERE sku = ? AND shop_owner_id = ? LIMIT 1");
+        $checkStmt = $pdo->prepare("SELECT id, sku, name, category, units, min_stock_threshold, icon_key, icon_is_manual FROM products WHERE sku = ? AND shop_owner_id = ? LIMIT 1");
         $checkStmt->execute([$lookupSku, $shopOwnerId]);
     }
 
@@ -77,9 +77,17 @@ try {
     $fields = [];
     $params = [];
 
+    $nameChanged = false;
+    $categoryChanged = false;
+    $effectiveName = (string)($existing["name"] ?? "");
+    $effectiveCategory = $existing["category"] ?? null;
+
     if (isset($data["name"]) && trim($data["name"]) !== "") {
+        $trimmedName = trim($data["name"]);
+        $nameChanged = ($trimmedName !== $effectiveName);
+        $effectiveName = $trimmedName;
         $fields[] = "name = ?";
-        $params[] = trim($data["name"]);
+        $params[] = $trimmedName;
     }
 
     if (isset($data["new_sku"]) && trim($data["new_sku"]) !== "") {
@@ -101,8 +109,11 @@ try {
     }
 
     if (isset($data["category"])) {
+        $trimmedCategory = trim($data["category"]);
+        $categoryChanged = ($trimmedCategory !== (string)($effectiveCategory ?? ""));
+        $effectiveCategory = $trimmedCategory;
         $fields[] = "category = ?";
-        $params[] = trim($data["category"]);
+        $params[] = $trimmedCategory;
     }
 
     if (isset($data["description"])) {
@@ -120,19 +131,31 @@ try {
         $params[] = (float)$data["cost_price"];
     }
 
+    $unitsChanged = false;
+    $thresholdChanged = false;
+    $effectiveUnits = (int)($existing["units"] ?? 0);
+    $effectiveThreshold = (int)($existing["min_stock_threshold"] ?? 10);
+
     if (isset($data["units"]) && is_numeric($data["units"])) {
+        $effectiveUnits = (int)$data["units"];
+        $unitsChanged = true;
         $fields[] = "units = ?";
-        $params[] = (int)$data["units"];
+        $params[] = $effectiveUnits;
     }
 
     if (isset($data["min_stock_threshold"]) && is_numeric($data["min_stock_threshold"])) {
+        $effectiveThreshold = (int)$data["min_stock_threshold"];
+        $thresholdChanged = true;
         $fields[] = "min_stock_threshold = ?";
-        $params[] = (int)$data["min_stock_threshold"];
+        $params[] = $effectiveThreshold;
     }
 
     if (array_key_exists("status", $data)) {
         $fields[] = "status = ?";
         $params[] = $data["status"] !== null ? trim($data["status"]) : null;
+    } elseif ($unitsChanged || $thresholdChanged) {
+        $fields[] = "status = ?";
+        $params[] = ($effectiveUnits <= $effectiveThreshold) ? ("Low stock · Minimum " . $effectiveThreshold) : null;
     }
 
     if (isset($data["icon_type"]) && is_numeric($data["icon_type"])) {
@@ -140,9 +163,12 @@ try {
         $params[] = (int)$data["icon_type"];
     }
 
+    $hasManualIconKey = false;
+    $explicitAuto = isset($data["icon_auto"]) && filter_var($data["icon_auto"], FILTER_VALIDATE_BOOLEAN);
+
     if (array_key_exists("icon_key", $data)) {
         $rawIconKey = $data["icon_key"] !== null ? trim((string)$data["icon_key"]) : "";
-        if ($rawIconKey !== "") {
+        if ($rawIconKey !== "" && !$explicitAuto) {
             if (!IconClassifier::isValidKey($rawIconKey)) {
                 http_response_code(422);
                 echo json_encode([
@@ -152,16 +178,30 @@ try {
                 ]);
                 exit;
             }
+            $hasManualIconKey = true;
             $fields[] = "icon_key = ?";
             $params[] = strtolower($rawIconKey);
             $fields[] = "icon_is_manual = ?";
             $params[] = 1; // Stored as owner's manual choice that classifier never overwrites
         } else {
-            $fields[] = "icon_key = ?";
-            $params[] = null;
-            $fields[] = "icon_is_manual = ?";
-            $params[] = 0;
+            // Empty/null icon_key (legacy app auto mode) or explicit icon_auto
+            $explicitAuto = true;
         }
+    }
+
+    if ($explicitAuto && !$hasManualIconKey) {
+        $classifiedKey = IconClassifier::classify($effectiveName, $effectiveCategory);
+        $fields[] = "icon_key = ?";
+        $params[] = $classifiedKey;
+        $fields[] = "icon_is_manual = ?";
+        $params[] = 0;
+    } elseif (!$hasManualIconKey && ($nameChanged || $categoryChanged) && (int)($existing["icon_is_manual"] ?? 0) === 0) {
+        // Re-run classifier when name or category changes on an auto-icon product
+        $classifiedKey = IconClassifier::classify($effectiveName, $effectiveCategory);
+        $fields[] = "icon_key = ?";
+        $params[] = $classifiedKey;
+        $fields[] = "icon_is_manual = ?";
+        $params[] = 0;
     }
 
     if (empty($fields)) {

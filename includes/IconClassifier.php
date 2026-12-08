@@ -17,6 +17,7 @@
 class IconClassifier {
 
     private static ?array $catalog = null;
+    private static ?array $rules = null;
     private static ?array $allowedKeys = null;
     private static $mockHandler = null;
 
@@ -146,7 +147,36 @@ class IconClassifier {
         }
 
         $cleanCategory = $category !== null ? mb_strtolower(trim($category), 'UTF-8') : '';
-        $tokens = array_filter(explode(' ', $normalized), fn($t) => mb_strlen($t, 'UTF-8') > 1);
+        $rules = self::getRules();
+        $nonFoodDept = self::detectNonFoodDepartment($cleanCategory, $rules);
+
+        // Step 1A: Shared priority phrase/brand groups (Household/Cleaning -> Personal Care -> Food/Beverage phrases)
+        $priorityGroups = $rules['priority_groups'] ?? [];
+        foreach ($priorityGroups as $group) {
+            $groupDept = strtoupper((string)($group['department'] ?? ''));
+            if ($nonFoodDept !== null && $groupDept === 'FOOD_BEVERAGE') {
+                // Household and Personal Care never receive food or drink icons
+                continue;
+            }
+            $groupRules = $group['rules'] ?? [];
+            usort($groupRules, function($a, $b) {
+                return mb_strlen($b['phrase'] ?? '', 'UTF-8') <=> mb_strlen($a['phrase'] ?? '', 'UTF-8');
+            });
+            foreach ($groupRules as $rule) {
+                $phrase = mb_strtolower(trim((string)($rule['phrase'] ?? '')), 'UTF-8');
+                $iconKey = (string)($rule['icon_key'] ?? '');
+                if ($phrase !== '' && $iconKey !== '' && self::containsPhrase($normalized, $phrase)) {
+                    return [
+                        'icon_key' => $iconKey,
+                        'confidence' => 0.98
+                    ];
+                }
+            }
+        }
+
+        $tokens = array_values(array_filter(explode(' ', $normalized), fn($t) => mb_strlen($t, 'UTF-8') > 1));
+        $blockedTokens = array_flip(array_map('strtolower', $rules['blocked_ambiguous_tokens'] ?? []));
+        $foodDepts = array_flip(array_map('strtoupper', $rules['food_departments'] ?? []));
 
         $bestItem = null;
         $bestScore = 0.0;
@@ -154,30 +184,43 @@ class IconClassifier {
         foreach ($catalog as $item) {
             $score = 0.0;
             $keywords = $item['keywords'] ?? [];
-            $dept = mb_strtolower($item['department'] ?? '', 'UTF-8');
+            $deptUpper = strtoupper((string)($item['department'] ?? ''));
+            $dept = mb_strtolower($deptUpper, 'UTF-8');
 
-            // 1. Exact match against full normalized string
+            // Household / Personal Care categories never receive food, drink, or kitchenware icons
+            if ($nonFoodDept !== null && $deptUpper !== $nonFoodDept && $deptUpper !== 'GENERAL') {
+                continue;
+            }
+
+            // 1. Exact match & multi-word phrase containment (longer phrases win)
             foreach ($keywords as $kw) {
                 $kwClean = mb_strtolower(trim($kw), 'UTF-8');
+                if ($kwClean === '') continue;
                 if ($kwClean === $normalized) {
                     $score = max($score, 1.0);
                     break;
                 }
-                // Multi-word phrase containment
-                if (mb_strpos($kwClean, ' ') !== false && mb_strpos($normalized, $kwClean) !== false) {
+                if (mb_strpos($kwClean, ' ') !== false && self::containsPhrase($normalized, $kwClean)) {
                     $lenRatio = min(1.0, mb_strlen($kwClean, 'UTF-8') / max(1, mb_strlen($normalized, 'UTF-8')));
                     $score = max($score, 0.85 + ($lenRatio * 0.15));
                 }
             }
 
-            // 2. Token overlap matching
+            // 2. Token overlap matching (skipping ambiguous single words like "glass", "oil", "bar")
             if ($score < 0.90 && !empty($tokens)) {
                 $tokenHits = 0;
                 $maxTokenScore = 0.0;
                 foreach ($tokens as $token) {
+                    if (isset($blockedTokens[$token])) {
+                        continue;
+                    }
+                    $stemmed = self::stemWord($token);
                     foreach ($keywords as $kw) {
                         $kwClean = mb_strtolower(trim($kw), 'UTF-8');
-                        if ($kwClean === $token) {
+                        if (isset($blockedTokens[$kwClean])) {
+                            continue;
+                        }
+                        if ($kwClean === $token || $kwClean === $stemmed) {
                             $tokenHits++;
                             $tokenLen = mb_strlen($token, 'UTF-8');
                             $maxTokenScore = max($maxTokenScore, 0.55 + min(0.35, $tokenLen / 20.0));
@@ -220,6 +263,75 @@ class IconClassifier {
             ];
         }
 
+        // Neutral category fallback for Household / Personal Care when no specific rule matched
+        if ($nonFoodDept !== null) {
+            $neutralIcons = $rules['category_neutral_icons'] ?? [];
+            if (!empty($neutralIcons[$nonFoodDept])) {
+                return [
+                    'icon_key' => (string)$neutralIcons[$nonFoodDept],
+                    'confidence' => 0.60
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Loads the shared priority/phrase rules from config/product_icon_rules.json.
+     */
+    public static function getRules(): array {
+        if (self::$rules !== null) {
+            return self::$rules;
+        }
+        $path = __DIR__ . '/../config/product_icon_rules.json';
+        if (!file_exists($path)) {
+            self::$rules = [];
+            return [];
+        }
+        $decoded = json_decode(file_get_contents($path), true);
+        self::$rules = is_array($decoded) ? $decoded : [];
+        return self::$rules;
+    }
+
+    private static function containsPhrase(string $normalized, string $phrase): bool {
+        if ($normalized === '' || $phrase === '') {
+            return false;
+        }
+        if (preg_match('/^[\x20-\x7E]+$/', $phrase)) {
+            return preg_match('/(?<![a-z0-9])' . preg_quote($phrase, '/') . '(?![a-z0-9])/i', $normalized) === 1;
+        }
+        return mb_strpos($normalized, $phrase) !== false;
+    }
+
+    private static function stemWord(string $w): string {
+        $len = mb_strlen($w, 'UTF-8');
+        if ($len >= 4) {
+            if ($len > 4 && substr($w, -3) === 'ies') {
+                return substr($w, 0, -3) . 'y';
+            }
+            if ($len > 4 && substr($w, -2) === 'es' && substr($w, -3) !== 'tes') {
+                return substr($w, 0, -2);
+            }
+            if (substr($w, -1) === 's' && substr($w, -2) !== 'ss') {
+                return substr($w, 0, -1);
+            }
+        }
+        return $w;
+    }
+
+    private static function detectNonFoodDepartment(string $cleanCategory, array $rules): ?string {
+        if ($cleanCategory === '') {
+            return null;
+        }
+        if (strpos($cleanCategory, 'personal') !== false || strpos($cleanCategory, 'hygiene') !== false
+            || strpos($cleanCategory, 'cosmetic') !== false || strpos($cleanCategory, 'toiletr') !== false) {
+            return 'PERSONAL_CARE';
+        }
+        if (strpos($cleanCategory, 'clean') !== false || strpos($cleanCategory, 'house') !== false
+            || strpos($cleanCategory, 'detergent') !== false) {
+            return 'CLEANING';
+        }
         return null;
     }
 
