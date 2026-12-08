@@ -26,6 +26,7 @@ require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../inventory/auth_helper.php";
 require_once __DIR__ . "/../settings/settings_helper.php";
 require_once __DIR__ . "/../insights/slow_moving_helper.php";
+require_once __DIR__ . "/../includes/StockStatusHelper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
@@ -123,7 +124,7 @@ try {
             "min_stock_threshold" => (int)$r['min_stock_threshold'],
             "price" => (float)$r['price'],
             "cost_price" => (float)$r['cost_price'],
-            "status" => $r['status']
+            "status" => StockStatusHelper::computeStatus((int)$r['units'], (int)$r['min_stock_threshold'], $r['status'] ?? null)
         ];
     }
 
@@ -147,7 +148,7 @@ try {
             "min_stock_threshold" => (int)$r['min_stock_threshold'],
             "price" => (float)$r['price'],
             "cost_price" => (float)$r['cost_price'],
-            "status" => $r['status']
+            "status" => StockStatusHelper::computeStatus((int)$r['units'], (int)$r['min_stock_threshold'], $r['status'] ?? null)
         ];
     }
 
@@ -189,7 +190,7 @@ try {
                 "stock_cover_days" => $r['stock_cover_days'] !== null ? (int)round($r['stock_cover_days']) : null,
                 "price" => $price,
                 "cost_price" => $costPrice,
-                "status" => $r['status']
+                "status" => StockStatusHelper::computeStatus((int)$r['units'], (int)$r['min_stock_threshold'], $r['status'] ?? null)
             ];
         }
     }

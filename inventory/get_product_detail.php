@@ -21,6 +21,7 @@ if ($_SERVER["REQUEST_METHOD"] !== "GET") {
 }
 
 require_once __DIR__ . "/auth_helper.php";
+require_once __DIR__ . "/../includes/StockStatusHelper.php";
 $owner = authenticateShopOwner($pdo);
 $shopOwnerId = (int)$owner["id"];
 
@@ -142,10 +143,8 @@ try {
     $unitsToReorder = max(0, $targetStock - $units - $onOrderUnits);
     $estimatedCost = round($unitsToReorder * $costPrice, 2);
 
-    $status = $product["status"];
-    if (empty($status) && $units <= $threshold) {
-        $status = "Low stock · Minimum " . $threshold;
-    }
+    $status = StockStatusHelper::computeStatus($units, $threshold, $product["status"] ?? null);
+    $statusColorHex = StockStatusHelper::statusColorHex($status);
 
     $productData = [
         "id" => (string)$product["id"],
@@ -161,7 +160,7 @@ try {
         "units" => (string)$units,
         "raw_units" => $units,
         "status" => $status,
-        "statusColorHex" => 0xFF98621A,
+        "statusColorHex" => $statusColorHex,
         "iconType" => (int)$product["icon_type"],
         "icon_key" => $product["icon_key"],
         "minimumStockThreshold" => $threshold,

@@ -26,6 +26,7 @@ date_default_timezone_set('Asia/Kolkata');
 require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../inventory/auth_helper.php";
 require_once __DIR__ . "/bundle_discount_helper.php";
+require_once __DIR__ . "/../includes/StockStatusHelper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
@@ -247,6 +248,8 @@ try {
             "line_total" => $lineTotal
         ];
     }
+
+    StockStatusHelper::syncProductStatuses($pdo, array_keys($qtyByProductId));
 
     $discountCalc = calculate_bundle_discounts_for_items(
         $pdo,

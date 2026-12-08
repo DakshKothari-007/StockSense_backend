@@ -22,6 +22,7 @@ if ($_SERVER["REQUEST_METHOD"] !== "POST") {
 
 require_once __DIR__ . "/auth_helper.php";
 require_once __DIR__ . "/../includes/IconClassifier.php";
+require_once __DIR__ . "/../includes/StockStatusHelper.php";
 $owner = authenticateShopOwner($pdo);
 requireOwner($owner);
 $shopOwnerId = (int)$owner["id"];
@@ -53,10 +54,10 @@ if ($productId <= 0 && $lookupSku === "") {
 try {
     // 1. Verify existence and ownership
     if ($productId > 0) {
-        $checkStmt = $pdo->prepare("SELECT id, sku, name, category, units, min_stock_threshold, icon_key, icon_is_manual FROM products WHERE id = ? AND shop_owner_id = ? LIMIT 1");
+        $checkStmt = $pdo->prepare("SELECT id, sku, name, category, units, min_stock_threshold, status, icon_key, icon_is_manual FROM products WHERE id = ? AND shop_owner_id = ? LIMIT 1");
         $checkStmt->execute([$productId, $shopOwnerId]);
     } else {
-        $checkStmt = $pdo->prepare("SELECT id, sku, name, category, units, min_stock_threshold, icon_key, icon_is_manual FROM products WHERE sku = ? AND shop_owner_id = ? LIMIT 1");
+        $checkStmt = $pdo->prepare("SELECT id, sku, name, category, units, min_stock_threshold, status, icon_key, icon_is_manual FROM products WHERE sku = ? AND shop_owner_id = ? LIMIT 1");
         $checkStmt->execute([$lookupSku, $shopOwnerId]);
     }
 
@@ -155,7 +156,7 @@ try {
         $params[] = $data["status"] !== null ? trim($data["status"]) : null;
     } elseif ($unitsChanged || $thresholdChanged) {
         $fields[] = "status = ?";
-        $params[] = ($effectiveUnits <= $effectiveThreshold) ? ("Low stock · Minimum " . $effectiveThreshold) : null;
+        $params[] = StockStatusHelper::computeStatus($effectiveUnits, $effectiveThreshold, $existing["status"] ?? null);
     }
 
     if (isset($data["icon_type"]) && is_numeric($data["icon_type"])) {

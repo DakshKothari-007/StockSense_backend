@@ -21,6 +21,7 @@ if ($_SERVER["REQUEST_METHOD"] !== "GET") {
 }
 
 require_once __DIR__ . "/auth_helper.php";
+require_once __DIR__ . "/../includes/StockStatusHelper.php";
 $owner = authenticateShopOwner($pdo);
 $shopOwnerId = (int)$owner["id"];
 
@@ -44,7 +45,7 @@ if ($search !== "") {
 
 // 2. Filter (0: All, 1: Low stock, 2: Slow moving)
 if ($filter === "1" || $filter === "low_stock" || $filter === "lowstock") {
-    $whereClauses[] = "(units <= min_stock_threshold OR status LIKE '%Low stock%')";
+    $whereClauses[] = "((units <= 0 OR (min_stock_threshold > 0 AND units <= min_stock_threshold)) AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%')))";
 } elseif ($filter === "2" || $filter === "slow_moving" || $filter === "slowmoving") {
     $whereClauses[] = "(status LIKE '%Slow moving%')";
 }
@@ -80,16 +81,8 @@ try {
     foreach ($rows as $row) {
         $units = (int)$row["units"];
         $threshold = (int)$row["min_stock_threshold"];
-        $status = $row["status"];
-        $statusColorHex = 0x00000000;
-
-        // Auto compute status text and color if not custom
-        if (empty($status) && $units <= $threshold) {
-            $status = "Low stock · Minimum " . $threshold;
-            $statusColorHex = 0xFF98621A;
-        } elseif (!empty($status)) {
-            $statusColorHex = 0xFF98621A;
-        }
+        $status = StockStatusHelper::computeStatus($units, $threshold, $row["status"] ?? null);
+        $statusColorHex = StockStatusHelper::statusColorHex($status);
 
         $item = [
             "id" => (string)$row["id"],

@@ -24,6 +24,7 @@ date_default_timezone_set('Asia/Kolkata');
 
 require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../inventory/auth_helper.php";
+require_once __DIR__ . "/../includes/StockStatusHelper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
@@ -127,6 +128,7 @@ try {
     ");
 
     $updatedStockList = [];
+    $receivedProductIds = [];
     foreach ($items as $it) {
         $pid = (int)$it["product_id"];
         $qty = (int)$it["quantity"];
@@ -134,6 +136,7 @@ try {
         $newUnits = $prevUnits + $qty;
 
         $updateStockStmt->execute([$qty, $pid, $shopOwnerId]);
+        $receivedProductIds[] = $pid;
 
         $updatedStockList[] = [
             "product_id" => $pid,
@@ -144,6 +147,8 @@ try {
             "new_stock" => $newUnits
         ];
     }
+
+    StockStatusHelper::syncProductStatuses($pdo, $receivedProductIds);
 
     $pdo->commit();
 

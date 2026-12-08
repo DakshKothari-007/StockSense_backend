@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "priority_groups": [
     {
       "name": "household_cleaning",
@@ -52,6 +52,10 @@
         { "phrase": "dettol antiseptic", "icon_key": "bath_soap" },
         { "phrase": "dettol soap", "icon_key": "bath_soap" },
         { "phrase": "dettol handwash", "icon_key": "lotion_bottle" },
+        { "phrase": "dental cream", "icon_key": "toothbrush" },
+        { "phrase": "face cream", "icon_key": "lotion_bottle" },
+        { "phrase": "skin cream", "icon_key": "lotion_bottle" },
+        { "phrase": "cold cream", "icon_key": "lotion_bottle" },
         { "phrase": "body wash", "icon_key": "lotion_bottle" },
         { "phrase": "hand wash", "icon_key": "lotion_bottle" },
         { "phrase": "nail polish", "icon_key": "nail_polish" },
@@ -84,9 +88,31 @@
       ]
     },
     {
-      "name": "food_beverage_phrases",
+      "name": "dairy_and_beverages",
       "department": "FOOD_BEVERAGE",
       "rules": [
+        { "phrase": "pure ghee", "icon_key": "ghee_jar" },
+        { "phrase": "desi ghee", "icon_key": "ghee_jar" },
+        { "phrase": "cow ghee", "icon_key": "ghee_jar" },
+        { "phrase": "ghee", "icon_key": "ghee_jar" },
+        { "phrase": "ice cream", "icon_key": "ice_cream" },
+        { "phrase": "fresh cream", "icon_key": "butter" },
+        { "phrase": "cooking cream", "icon_key": "butter" },
+        { "phrase": "whipping cream", "icon_key": "butter" },
+        { "phrase": "cream", "icon_key": "butter" },
+        { "phrase": "butter", "icon_key": "butter" },
+        { "phrase": "makhan", "icon_key": "butter" },
+        { "phrase": "paneer", "icon_key": "paneer_pack" },
+        { "phrase": "cheese slices", "icon_key": "cheese" },
+        { "phrase": "cheese", "icon_key": "cheese" },
+        { "phrase": "curd", "icon_key": "fondue" },
+        { "phrase": "dahi", "icon_key": "fondue" },
+        { "phrase": "yogurt", "icon_key": "fondue" },
+        { "phrase": "yoghurt", "icon_key": "fondue" },
+        { "phrase": "thayir", "icon_key": "fondue" },
+        { "phrase": "buttermilk", "icon_key": "cup_with_straw" },
+        { "phrase": "lassi", "icon_key": "cup_with_straw" },
+        { "phrase": "chaas", "icon_key": "cup_with_straw" },
         { "phrase": "sunflower oil", "icon_key": "canned_food" },
         { "phrase": "mustard oil", "icon_key": "canned_food" },
         { "phrase": "coconut oil", "icon_key": "canned_food" },
@@ -123,9 +149,12 @@
         { "phrase": "full cream milk", "icon_key": "milk_bottle" },
         { "phrase": "cow milk", "icon_key": "milk_bottle" },
         { "phrase": "amul milk", "icon_key": "milk_bottle" },
-        { "phrase": "amul taaza", "icon_key": "milk_bottle" },
-        { "phrase": "amul gold", "icon_key": "milk_bottle" },
-        { "phrase": "aavin", "icon_key": "milk_bottle" },
+        { "phrase": "milk", "icon_key": "milk_bottle" },
+        { "phrase": "doodh", "icon_key": "milk_bottle" },
+        { "phrase": "dudh", "icon_key": "milk_bottle" },
+        { "phrase": "paal", "icon_key": "milk_bottle" },
+        { "phrase": "दूध", "icon_key": "milk_bottle" },
+        { "phrase": "பால்", "icon_key": "milk_bottle" },
         { "phrase": "eggs", "icon_key": "egg" },
         { "phrase": "egg", "icon_key": "egg" },
         { "phrase": "water", "icon_key": "water_drop" }
@@ -136,7 +165,19 @@
     "glass",
     "bar",
     "drop",
-    "oil"
+    "oil",
+    "nandini",
+    "amul",
+    "aavin",
+    "mother"
+  ],
+  "milk_required_words": [
+    "milk",
+    "doodh",
+    "dudh",
+    "paal",
+    "दूध",
+    "பால்"
   ],
   "food_departments": [
     "FRUITS",

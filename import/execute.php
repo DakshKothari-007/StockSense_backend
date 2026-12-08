@@ -34,6 +34,7 @@ require_once __DIR__ . "/SpreadsheetReader.php";
 require_once __DIR__ . "/ColumnMatcher.php";
 require_once __DIR__ . "/../settings/settings_helper.php";
 require_once __DIR__ . "/../includes/IconClassifier.php";
+require_once __DIR__ . "/../includes/StockStatusHelper.php";
 
 $owner = authenticateShopOwner($pdo);
 requireOwner($owner);
@@ -530,6 +531,7 @@ try {
     ");
 
     $outOfStockCreated = [];
+    $affectedProductIds = [];
 
     foreach ($validRowsToInsert as $item) {
         $checkStmt->execute([$ownerId, $item['sku']]);
@@ -565,6 +567,7 @@ try {
                 ':sku' => $item['sku']
             ]);
             $productsUpdated++;
+            $affectedProductIds[] = (int)$existing['id'];
         } else {
             $finalIconKey = $skuToIconKey[$item['sku']] ?? null;
             $insertStmt->execute([
@@ -579,6 +582,7 @@ try {
                 ':icon_key' => $finalIconKey
             ]);
             $productsAdded++;
+            $affectedProductIds[] = (int)$pdo->lastInsertId();
 
             if ($item['units'] === 0) {
                 $outOfStockCreated[] = [
@@ -592,6 +596,8 @@ try {
 
         $stockAdded += $item['units'];
     }
+
+    StockStatusHelper::syncProductStatuses($pdo, $affectedProductIds);
 
     // Query updated active products and total inventory value
     $statsStmt = $pdo->prepare("SELECT COUNT(*) AS total_count, COALESCE(SUM(units * price), 0) AS total_val FROM products WHERE shop_owner_id = ?");

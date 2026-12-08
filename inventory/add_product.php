@@ -23,6 +23,7 @@ if ($_SERVER["REQUEST_METHOD"] !== "POST") {
 require_once __DIR__ . "/auth_helper.php";
 require_once __DIR__ . "/../import/ColumnMatcher.php";
 require_once __DIR__ . "/../includes/IconClassifier.php";
+require_once __DIR__ . "/../includes/StockStatusHelper.php";
 $owner = authenticateShopOwner($pdo);
 requireOwner($owner);
 $shopOwnerId = (int)$owner["id"];
@@ -91,8 +92,8 @@ if ($units < 0) {
 }
 
 // Auto set status if not provided
-if (empty($status) && $units <= $minStockThreshold) {
-    $status = "Low stock · Minimum " . $minStockThreshold;
+if (empty($status)) {
+    $status = StockStatusHelper::computeStatus($units, $minStockThreshold, null);
 }
 
 try {

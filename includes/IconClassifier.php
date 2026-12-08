@@ -176,6 +176,14 @@ class IconClassifier {
 
         $tokens = array_values(array_filter(explode(' ', $normalized), fn($t) => mb_strlen($t, 'UTF-8') > 1));
         $blockedTokens = array_flip(array_map('strtolower', $rules['blocked_ambiguous_tokens'] ?? []));
+        $milkWords = array_map(fn($w) => mb_strtolower($w, 'UTF-8'), $rules['milk_required_words'] ?? ['milk', 'doodh', 'dudh', 'paal', 'दूध', 'பால்']);
+        $hasMilkWord = false;
+        foreach ($milkWords as $mw) {
+            if (self::containsPhrase($normalized, $mw)) {
+                $hasMilkWord = true;
+                break;
+            }
+        }
         $foodDepts = array_flip(array_map('strtoupper', $rules['food_departments'] ?? []));
 
         $bestItem = null;
@@ -189,6 +197,9 @@ class IconClassifier {
 
             // Household / Personal Care categories never receive food, drink, or kitchenware icons
             if ($nonFoodDept !== null && $deptUpper !== $nonFoodDept && $deptUpper !== 'GENERAL') {
+                continue;
+            }
+            if (($item['icon_key'] ?? '') === 'milk_bottle' && !$hasMilkWord) {
                 continue;
             }
 
