@@ -58,7 +58,10 @@ $languageHint = isset($input["language_hint"]) ? trim((string)$input["language_h
 $history = isset($input["history"]) && is_array($input["history"]) ? $input["history"] : [];
 
 try {
+    $chatStart = microtime(true);
     $result = AiEngine::chat($pdo, $shopId, $message, $languageHint, $history);
+    $totalMs = (int)round((microtime(true) - $chatStart) * 1000);
+    error_log("[AI_CHAT_TIMING] shop_id={$shopId} total_ms={$totalMs}");
 
     echo json_encode([
         "status" => true,

@@ -64,6 +64,19 @@ class AiClientFactory {
         array $options = []
     ): array {
         $clientClass = self::getClientClass($providerOverride);
-        return $clientClass::generateContent($contents, $systemInstruction, $tools, $shopId, $options);
+        $config = require __DIR__ . '/../config/ai.php';
+        $resolvedProvider = strtolower((string)($providerOverride ?: ($config['provider'] ?? 'ollama')));
+        $t0 = microtime(true);
+        $res = $clientClass::generateContent($contents, $systemInstruction, $tools, $shopId, $options);
+        $elapsedMs = (int)round((microtime(true) - $t0) * 1000);
+        $errText = $res['error'] ?? 'none';
+        error_log(sprintf(
+            "[AI_TIMING] step=provider provider=%s elapsed_ms=%d success=%s error=%s",
+            $resolvedProvider,
+            $elapsedMs,
+            !empty($res['success']) ? 'true' : 'false',
+            is_string($errText) ? $errText : 'none'
+        ));
+        return $res;
     }
 }

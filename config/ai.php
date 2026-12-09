@@ -35,8 +35,8 @@ return [
     // Public assistant identity (shown to users as the app's own AI)
     'assistant_name' => 'Dukaan Mitra',
 
-    // cURL timeouts in seconds (90s for Ollama local models, 20s for Gemini)
-    'timeout' => 90,
+    // cURL timeouts in seconds (45s for Ollama so client 60s-90s timeouts never beat server fallback, 20s for Gemini)
+    'timeout' => 45,
     'timeout_gemini' => 20,
 
     // Per-shop rate limit configuration

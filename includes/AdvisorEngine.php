@@ -541,17 +541,13 @@ class AdvisorEngine {
         $isPureGeneralQuestion = (bool)preg_match('/\b(fifo\s*method|what\s*is\s*fifo|general\s*retail|advantage\s*of\s*barcode)\b/i', $lower);
 
         $systemPrompt = "You are Dukaan Mitra, an expert retail business advisor for local store owners. "
-                      . "Write a concise, practical, highly actionable business advice report for the owner in " . $lang . ". "
+                      . "Write a very concise, practical, actionable reply for the owner in " . $lang . " (5 to 6 short lines total). "
                       . "Strictly use verified shop facts provided below. NEVER invent or assume numbers, percentages, or metrics. "
-                      . "Include these 4 clear markdown section headers:\n"
-                      . "**What I see:**\n"
-                      . "(2-3 bullet points diagnosing the shop's situation using their real numbers from facts)\n"
-                      . "**What to do:**\n"
-                      . "(3-5 prioritized actions for this week: Why, How to do it this week, Expected effect)\n"
-                      . "**How to track it:**\n"
-                      . "(1-2 simple metrics the owner should watch on StockSense)\n"
-                      . "**Watch out:**\n"
-                      . "(1-2 risks, assumptions, or common mistakes to avoid)\n\n"
+                      . "Format as 4 compact lines/bullets:\n"
+                      . "- **What I see:** 1 short line using shop facts\n"
+                      . "- **What to do:** 2-3 short, specific actions for this week\n"
+                      . "- **Track:** 1 metric on StockSense\n"
+                      . "- **Watch out:** 1 key risk\n\n"
                       . "Guidelines:\n"
                       . "- Mark advice that is general wisdom rather than from shop numbers with 'General tip:'.\n"
                       . "- Do not promise guaranteed profits.\n"
@@ -566,31 +562,38 @@ class AdvisorEngine {
             ['role' => 'user', 'parts' => [['text' => $userPrompt]]]
         ];
 
-        // Model Execution with safe failover and fallback
-        try {
-            $provider = ($useCloudForStrategy && $isPureGeneralQuestion) ? 'gemini' : 'ollama';
-            $tools = []; // Advice prompt receives compact facts in prompt, 0 raw tool declarations needed
-            $res = AiClientFactory::generateContent($contents, $systemPrompt, $tools, $shopId, $provider);
+        $answeredBy = 'rule';
 
-            if ($res['success'] && !empty($res['text'])) {
+        // 1. Call Gemini FIRST (with shop snapshot as context)
+        try {
+            $res = AiClientFactory::generateContent($contents, $systemPrompt, [], $shopId, 'gemini');
+            if (!empty($res['success']) && !empty($res['text'])) {
                 $adviceAnswer = trim($res['text']);
-            } elseif (!$res['success'] && ($useCloudForStrategy || AiClientFactory::hasMockHandler())) {
-                // Failover to secondary provider (Gemini) only when cloud strategy is permitted or in mock test environment
-                $geminiPrompt = "Shop Owner Question: \"" . $message . "\"\n\nAdvice Topic: " . (self::TOPICS[$topic] ?? $topic);
-                $geminiContents = [['role' => 'user', 'parts' => [['text' => $geminiPrompt]]]];
-                $fallbackRes = AiClientFactory::generateContent($geminiContents, $systemPrompt, [], $shopId, 'gemini');
-                if ($fallbackRes['success'] && !empty($fallbackRes['text'])) {
-                    $adviceAnswer = trim($fallbackRes['text']);
-                }
+                $answeredBy = 'gemini';
             }
         } catch (\Throwable $e) {
-            // Model unavailable or timed out; smoothly fall back
+            // Fall through to Ollama
         }
 
-        // If model output missing or failed, use deterministic fact-grounded advisor
+        // 2. If Gemini fails, try Ollama with a 20s timeout
+        if (empty($adviceAnswer)) {
+            try {
+                $ollamaRes = AiClientFactory::generateContent($contents, $systemPrompt, [], $shopId, 'ollama', ['timeout' => 20]);
+                if (!empty($ollamaRes['success']) && !empty($ollamaRes['text'])) {
+                    $adviceAnswer = trim($ollamaRes['text']);
+                    $answeredBy = 'ollama';
+                }
+            } catch (\Throwable $e) {
+                // Fall through to rule-based advice
+            }
+        }
+
+        // 3. Use generateRuleBasedAdvice() only if both fail
         if (empty($adviceAnswer)) {
             $adviceAnswer = self::generateRuleBasedAdvice($facts, $topic, $lang, $message);
+            $answeredBy = 'rule';
         }
+        error_log("[AI_TIMING] answered_by={$answeredBy}");
 
         // Append professional disclaimer for tax/legal queries
         if ($isTaxOrLegal) {

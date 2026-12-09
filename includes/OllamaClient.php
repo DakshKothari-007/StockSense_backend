@@ -123,11 +123,9 @@ class OllamaClient implements AiModelClient {
         // Build request payload
         $payloadOptions = [
             'num_ctx' => $numCtx,
-            'temperature' => isset($options['temperature']) ? (float)$options['temperature'] : 0.2
+            'temperature' => isset($options['temperature']) ? (float)$options['temperature'] : 0.2,
+            'num_predict' => isset($options['num_predict']) ? (int)$options['num_predict'] : 450
         ];
-        if (isset($options['num_predict'])) {
-            $payloadOptions['num_predict'] = (int)$options['num_predict'];
-        }
         if (isset($config['num_gpu'])) {
             $payloadOptions['num_gpu'] = (int)$config['num_gpu'];
         }

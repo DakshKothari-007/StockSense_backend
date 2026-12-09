@@ -2384,7 +2384,9 @@ EOT;
 
         // 17. Multi-Layer IntentEngine Semantic Concept Resolution (Layers A & B, 0 model latency)
         if (self::isShopQuestion($message) && !$isAdviceQuery) {
+            $tIntent = microtime(true);
             $resolution = IntentEngine::resolve($pdo, $shopId, $message, $history, $languageHint, false);
+            error_log(sprintf("[AI_TIMING] step=intent elapsed_ms=%d intent=%s conf=%.2f", (int)round((microtime(true) - $tIntent) * 1000), (string)($resolution['intent'] ?? 'none'), (float)($resolution['confidence'] ?? 0)));
             if ($resolution['confidence'] >= 0.70 && !in_array($resolution['intent'], ['business_advice', 'general_knowledge', 'prompt_injection', 'security_refusal', 'feedback_rude'], true)) {
                 return IntentEngine::executeIntent($pdo, $shopId, $resolution, $lang);
             }
@@ -2527,7 +2529,9 @@ EOT;
                 $qType = IntentEngine::classifyQuestionType($message, $normalized);
                 if ($qType === 'advice') {
                     $detectedLang = self::detectLanguage($message, $history, $languageHint);
+                    $tAdvisor = microtime(true);
                     $advisorResult = AdvisorEngine::handleAdvice($pdo, $shopId, $message, $detectedLang, $config);
+                    error_log(sprintf("[AI_TIMING] step=advisor elapsed_ms=%d", (int)round((microtime(true) - $tAdvisor) * 1000)));
                     return self::finalizeAndCacheResponse($pdo, $shopId, $cacheKey, $advisorResult, $config);
                 }
             }
@@ -2557,7 +2561,7 @@ EOT;
             $secondaryProvider = ($primaryProvider === 'ollama') ? 'gemini' : 'ollama';
         }
 
-        $attemptProvider = function(string $provider) use (
+        $attemptProvider = function(string $provider, array $options = []) use (
             $pdo, $shopId, $message, $history, $languageHint, $config,
             &$collectedCards, &$collectedActions, &$collectedSuggestions, &$executedTools,
             $detectedLang
@@ -2583,7 +2587,7 @@ EOT;
             $finalAnswer = null;
 
             for ($iteration = 0; $iteration < $maxTools; $iteration++) {
-                $clientRes = AiClientFactory::generateContent($contents, $systemInstruction, $providerTools, $shopId, $provider);
+                $clientRes = AiClientFactory::generateContent($contents, $systemInstruction, $providerTools, $shopId, $provider, $options);
 
                 if (!$clientRes['success']) {
                     return null;
@@ -2676,13 +2680,22 @@ EOT;
             return self::enforceConciseLength($finalAnswer);
         };
 
+        $answeredBy = 'rule';
         // Try primary provider
         $finalAnswer = $attemptProvider($primaryProvider);
+        if ($finalAnswer !== null) {
+            $answeredBy = $primaryProvider;
+        }
 
         // If primary provider fails, times out or returns empty/garbled output, retry once with the other provider
         if ($finalAnswer === null) {
-            $finalAnswer = $attemptProvider($secondaryProvider);
+            $fallbackOpts = ($secondaryProvider === 'ollama') ? ['timeout' => 20] : [];
+            $finalAnswer = $attemptProvider($secondaryProvider, $fallbackOpts);
+            if ($finalAnswer !== null) {
+                $answeredBy = $secondaryProvider;
+            }
         }
+        error_log("[AI_TIMING] answered_by={$answeredBy}");
 
         // If both providers fail:
         if ($finalAnswer === null || $finalAnswer === '') {
@@ -2709,7 +2722,7 @@ EOT;
                     ['label' => 'இன்றைய விற்பனை', 'message' => 'இன்று விற்பனை எவ்வளவு?']
                 ];
             } else {
-                $finalAnswer = "I'm having a little trouble right now. Please try again in a moment.";
+                $finalAnswer = "Dukaan Mitra is busy, please try again";
                 $collectedSuggestions = [
                     ['label' => 'Check low stock', 'message' => 'Which items are low on stock?'],
                     ['label' => "Today's sales", 'message' => 'How much did I sell today?']
