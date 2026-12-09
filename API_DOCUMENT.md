@@ -2152,6 +2152,7 @@ Returns the authenticated caller's session identity (`role`: `"owner"` or `"staf
 - **`POST staff/create.php`**: Creates a staff account (`name`, `username`, `pin`). Enforces max 10 staff per shop (`422 STAFF_LIMIT_REACHED`) and global username uniqueness (`409 USERNAME_TAKEN`). Never returns `pin` or `pin_hash`.
 - **`GET staff/list.php`**: Lists all staff accounts for the authenticated shop (`id`, `name`, `username`, `status`, `failed_attempts`, `locked_until`, `created_at`, `last_login_at`). Never returns `pin` or `pin_hash`.
 - **`POST/PATCH staff/update.php`**: Updates a staff member's `name`, `status` (`active`/`disabled`), or resets `pin` (6 digits). Disabling a staff member immediately revokes all their active tokens.
+- **`POST staff/delete.php`**: Deletes a staff account belonging to the authenticated owner (`staff_id`). Returns `404` if not found or belongs to another shop. Cascades to `tokens` and `staff_stock_requests`, while setting `sales.created_by_staff_id` and `purchase_orders.received_by_staff_id` to `NULL` so bill/order history is preserved (`billed_by` falls back to `"Owner"`). Returns `deleted_staff_id`.
 
 ### Staff Access Rules & Data Hiding
 - **Allowed for `role = "staff"`**:

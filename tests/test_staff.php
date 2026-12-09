@@ -259,6 +259,7 @@ try {
         ['POST', '/staff/create.php', ['name' => 'X', 'username' => 'hack.user', 'pin' => '111111']],
         ['GET', '/staff/list.php', null],
         ['POST', '/staff/update.php', ['staff_id' => $staffId, 'name' => 'Hack']],
+        ['POST', '/staff/delete.php', ['staff_id' => $staffId]],
     ];
 
     foreach ($ownerOnlyEndpoints as [$method, $path, $payload]) {
@@ -418,6 +419,35 @@ try {
 
     $disabledLogin = httpReq('POST', "{$baseUrl}/auth/staff_login.php", ['username' => 'raju.pos', 'pin' => '654321']);
     check('Disabled staff login blocked (403)', $disabledLogin['code'] === 403);
+
+    // 10b. Delete staff: cross-shop blocked (404), owner delete succeeds (200), login/token fail, sales kept with Owner fallback
+    $rootPdo->exec("DELETE FROM rate_limits");
+    $rootPdo->exec("DELETE FROM login_attempts");
+    $tempCreate = httpReq('POST', "{$baseUrl}/staff/create.php", ['name' => 'Temp Del', 'username' => 'temp.del', 'pin' => '112233'], $ownerAToken);
+    $tempStaffId = (int)($tempCreate['json']['data']['staff']['id'] ?? 0);
+    check('Create temp staff for delete token check (201)', $tempCreate['code'] === 201 && $tempStaffId > 0);
+    $freshLogin = httpReq('POST', "{$baseUrl}/auth/staff_login.php", ['username' => 'temp.del', 'pin' => '112233']);
+    $freshStaffToken = $freshLogin['json']['token'] ?? $freshLogin['json']['data']['token'] ?? '';
+    check('Temp staff gets fresh token (200)', $freshLogin['code'] === 200 && $freshStaffToken !== '', "got HTTP {$freshLogin['code']}: {$freshLogin['body']}");
+
+    $crossDelete = httpReq('POST', "{$baseUrl}/staff/delete.php", ['staff_id' => $tempStaffId], $ownerBToken);
+    check('Owner B cannot delete Owner A staff (404)', $crossDelete['code'] === 404);
+
+    $delTemp = httpReq('POST', "{$baseUrl}/staff/delete.php", ['staff_id' => $tempStaffId], $ownerAToken);
+    check('Owner A deletes temp staff (200)', $delTemp['code'] === 200 && (int)($delTemp['json']['data']['deleted_staff_id'] ?? 0) === $tempStaffId);
+
+    $afterDelMe = httpReq('GET', "{$baseUrl}/auth/me.php", null, $freshStaffToken);
+    check('Deleted staff token fails immediately (401)', $afterDelMe['code'] === 401);
+
+    $deletedLogin = httpReq('POST', "{$baseUrl}/auth/staff_login.php", ['username' => 'temp.del', 'pin' => '112233']);
+    check('Deleted staff cannot log in (401)', $deletedLogin['code'] === 401);
+
+    $delRaju = httpReq('POST', "{$baseUrl}/staff/delete.php", ['staff_id' => $staffId], $ownerAToken);
+    check('Owner A deletes staff who created sale (200)', $delRaju['code'] === 200);
+
+    $salesAfterDel = httpReq('GET', "{$baseUrl}/sales/list.php?page=1&limit=20", null, $ownerAToken);
+    $billsAfterDel = $salesAfterDel['json']['data']['bills'] ?? [];
+    check('Sales created by deleted staff still exist with Billed by Owner', $salesAfterDel['code'] === 200 && count($billsAfterDel) >= 1 && (($billsAfterDel[0]['billed_by'] ?? '') === 'Owner'));
 
     // 11. Structural default-deny guard: every endpoint file must be either on the staff allow list,
     // an explicit public/helper file, or call requireOwner() / block staff tokens.
