@@ -1271,6 +1271,77 @@ EOT;
         ];
     }
 
+    public static function formatCategoryMarginsResponse(array $data, string $lang): array {
+        $cats = $data['categories'] ?? [];
+
+        if (empty($cats)) {
+            if ($lang === 'hi') {
+                return [
+                    'answer' => 'श्रेणी के अनुसार मार्जिन निकालने के लिए उत्पादों में विक्रय मूल्य और लागत मूल्य (cost price) दोनों होना जरूरी है।',
+                    'cards' => [],
+                    'actions' => [['label' => 'इन्वेंटरी देखें', 'target' => 'inventory']],
+                    'suggestions' => [
+                        ['label' => 'मूल्य रणनीति', 'message' => 'What profit margin should I set for grocery products?']
+                    ]
+                ];
+            } elseif ($lang === 'ta') {
+                return [
+                    'answer' => 'பிரிவு வாரியான லாப வரம்பைக் கணக்கிட பொருட்களுக்கு விற்பனை விலை மற்றும் அடக்க விலை (cost price) இரண்டும் தேவை.',
+                    'cards' => [],
+                    'actions' => [['label' => 'இருப்பு விவரம்', 'target' => 'inventory']],
+                    'suggestions' => [
+                        ['label' => 'விலை உத்தி', 'message' => 'What profit margin should I set for grocery products?']
+                    ]
+                ];
+            }
+            return [
+                'answer' => 'Add cost prices to see margins',
+                'cards' => [],
+                'actions' => [['label' => 'View inventory', 'target' => 'inventory']],
+                'suggestions' => [
+                    ['label' => 'Pricing strategy', 'message' => 'What profit margin should I set for grocery products?']
+                ]
+            ];
+        }
+
+        $lines = [];
+        foreach (array_slice($cats, 0, 8) as $c) {
+            $lines[] = "• {$c['category']}: {$c['avg_margin_pct']}% avg margin ({$c['product_count']} items)";
+        }
+        $catList = implode("\n", $lines);
+        $top = $cats[0];
+
+        if ($lang === 'hi') {
+            $answer = "श्रेणियों के अनुसार औसत प्रॉफिट मार्जिन (सबसे ज़्यादा: {$top['category']} {$top['avg_margin_pct']}%):\n{$catList}";
+            $actions = [['label' => 'इन्वेंटरी देखें', 'target' => 'inventory']];
+            $suggestions = [
+                ['label' => 'सबसे ज्यादा बिकने वाले', 'message' => 'What are my top selling products?'],
+                ['label' => 'मूल्य रणनीति', 'message' => 'What profit margin should I set for grocery products?']
+            ];
+        } elseif ($lang === 'ta') {
+            $answer = "பிரிவு வாரியான சராசரி லாப வரம்பு (அதிகம்: {$top['category']} {$top['avg_margin_pct']}%):\n{$catList}";
+            $actions = [['label' => 'இருப்பு விவரம்', 'target' => 'inventory']];
+            $suggestions = [
+                ['label' => 'அதிகம் விற்பனையானவை', 'message' => 'What are my top selling products?'],
+                ['label' => 'விலை உத்தி', 'message' => 'What profit margin should I set for grocery products?']
+            ];
+        } else {
+            $answer = "Profit margins by category (highest: {$top['category']} at {$top['avg_margin_pct']}%):\n{$catList}";
+            $actions = [['label' => 'View inventory', 'target' => 'inventory']];
+            $suggestions = [
+                ['label' => 'Top sellers', 'message' => 'What are my top selling products?'],
+                ['label' => 'Pricing strategy', 'message' => 'What profit margin should I set for grocery products?']
+            ];
+        }
+
+        return [
+            'answer' => $answer,
+            'cards' => [],
+            'actions' => $actions,
+            'suggestions' => $suggestions
+        ];
+    }
+
     public static function formatLowestSellersResponse(array $products, array $cards, string $period, string $lang): array {
         $count = count($products);
         $lines = [];

@@ -353,6 +353,9 @@ class AiTools {
                 $cat = isset($args['category']) ? trim((string)$args['category']) : null;
                 return self::getCategoryStockTotals($pdo, $shopId, $cat);
 
+            case 'get_category_margins':
+                return self::getCategoryMargins($pdo, $shopId);
+
             case 'lowest_selling_products':
                 $period = strtolower(trim((string)($args['period'] ?? 'month')));
                 return self::lowestSellingProducts($pdo, $shopId, $period);
@@ -1401,6 +1404,51 @@ class AiTools {
             'suggestions' => [
                 ['label' => 'Check low stock', 'message' => 'Which items are low on stock?'],
                 ['label' => 'Top sellers', 'message' => 'What are my top selling products?']
+            ]
+        ];
+    }
+
+    public static function getCategoryMargins(PDO $pdo, int $shopId): array {
+        $where = "shop_owner_id = ? AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%')) AND price > 0 AND cost_price IS NOT NULL AND cost_price > 0";
+        $stmt = $pdo->prepare("
+            SELECT
+                COALESCE(NULLIF(TRIM(category), ''), 'General') AS category_name,
+                COUNT(*) AS product_count,
+                ROUND(AVG(((price - cost_price) / price) * 100), 1) AS avg_margin_pct,
+                ROUND(MIN(((price - cost_price) / price) * 100), 1) AS min_margin_pct,
+                ROUND(MAX(((price - cost_price) / price) * 100), 1) AS max_margin_pct
+            FROM products
+            WHERE {$where}
+            GROUP BY COALESCE(NULLIF(TRIM(category), ''), 'General')
+            ORDER BY avg_margin_pct DESC
+        ");
+        $stmt->execute([$shopId]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $categories = [];
+        foreach ($rows as $r) {
+            $categories[] = [
+                'category' => $r['category_name'],
+                'product_count' => (int)$r['product_count'],
+                'avg_margin_pct' => (float)$r['avg_margin_pct'],
+                'min_margin_pct' => (float)$r['min_margin_pct'],
+                'max_margin_pct' => (float)$r['max_margin_pct']
+            ];
+        }
+
+        return [
+            'result' => [
+                'count' => count($categories),
+                'categories' => $categories
+            ],
+            'cards' => [],
+            'actions' => [
+                ['label' => 'View inventory', 'target' => 'inventory']
+            ],
+            'suggestions' => [
+                ['label' => 'Top sellers', 'message' => 'What are my top selling products?'],
+                ['label' => 'Pricing strategy', 'message' => 'What profit margin should I set for grocery products?'],
+                ['label' => 'Check low stock', 'message' => 'Which items are low on stock?']
             ]
         ];
     }

@@ -447,7 +447,7 @@ class AdvisorEngine {
             case 'profit_margin':
             case 'pricing_discounts':
                 return [
-                    ['label' => 'Category margins', 'message' => 'Show inventory by category'],
+                    ['label' => 'Category margins', 'message' => 'Which categories give me the best profit margin?'],
                     ['label' => 'Top sellers', 'message' => 'What are my top selling products?'],
                     ['label' => 'Pricing strategy', 'message' => 'What profit margin should I set for grocery products?']
                 ];

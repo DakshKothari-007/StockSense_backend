@@ -100,6 +100,12 @@ class IntentEngine {
             'desc' => 'Dead stock, zero sales items, and unsold stagnant inventory',
             'params' => []
         ],
+        'category_margins' => [
+            'name' => 'category_margins',
+            'category' => 'data',
+            'desc' => 'Profit margins by product category',
+            'params' => []
+        ],
         'profit_margin' => [
             'name' => 'profit_margin',
             'category' => 'data',
@@ -269,7 +275,7 @@ class IntentEngine {
             'maal', 'samaan', 'samana', 'sarakku', 'porul', 'porutkal', 'pieces', 'pcs', 'balance'
         ],
         'low' => [
-            'low on stock', 'running out', 'low stock alerts', 'out of stock', 'stok low', 'critical shortage', 'inventory shortage', 'goods depleted', 'low stock',
+            'low on stock', 'low in stock', 'running low', 'what is low', 'short on stock', 'stock is low', 'running out', 'low stock alerts', 'out of stock', 'stok low', 'critical shortage', 'inventory shortage', 'goods depleted', 'low stock',
             'low', 'shortage', 'short', 'running out', 'minimum', 'depleted', 'exhausted', 'scarce', 'finish', 'empty', 'critical', 'alert', 'shortage',
             'खत्म हो रहा', 'कम स्टॉक', 'स्टॉक खत्म', 'खाली होने वाले', 'माल खत्म',
             'कम', 'खत्म', 'घट', 'न्यूनतम', 'खाली', 'समाप्त', 'अभाव',
@@ -714,8 +720,8 @@ class IntentEngine {
             return false;
         }
 
-        // Exclude explicit user-shop personal inventory references
-        if (preg_match('/\b(my\s+stock|my\s+sales?|my\s+inventory|my\s+shop|my\s+store|my\s+orders?|my\s+profit|my\s+margin|meri\s+sale|mera\s+stock|hamari\s+bikri|reorder\s+list)\b|(मेरा\s+स्टॉक|मेरी\s+बिक्री|என்\s+விற்பனை|என்\s+இருப்பு)/iu', $t)) {
+        // Exclude explicit user-shop personal inventory references and low-stock queries
+        if (preg_match('/\b(my\s+stock|my\s+sales?|my\s+inventory|my\s+shop|my\s+store|my\s+orders?|my\s+profit|my\s+margin|meri\s+sale|mera\s+stock|hamari\s+bikri|reorder\s+list|low\s+(?:in|on)\s+stock|running\s+low|low\s+stock|short\s+on\s+stock|stock\s+is\s+low|what\s+is\s+low)\b|(मेरा\s+स्टॉक|मेरी\s+बिक्री|कम\s+स्टॉक|स्टॉक\s+कम|क्या\s+कम\s+है|என்\s+விற்பனை|என்\s+இருப்பு|குறைவான\s+இருப்பு|இருப்பு\s+குறைவு|ஸ்டாக்\s+குறைவு)/iu', $t)) {
             return false;
         }
 
@@ -904,11 +910,21 @@ class IntentEngine {
             preg_match('/\b(paisa\s+(?:atka|fansa|phansa)|kitna\s+paisa|panam\s+(?:mudangi|thengi)|evvalavu\s+panam)\b|(पैसा\s*(?:अटका|फंसा)|पैसे\s*(?:अटके|फंसे)|मूल्य|लागत\s*मूल्य|பணம்\s*(?:முடங்கி|தேங்கி)|ஸ்டாக்\s*மதிப்பு|இருப்பு\s*மதிப்பு)/iu', $lower)
         );
 
+        // Category profit margin lookup: "Which categories give me the best profit margin?", "category margins"
+        $isCategoryMarginQuery = (bool)(
+            preg_match('/\b(categor(?:y|ies)|department)\b/iu', $lower) &&
+            preg_match('/\b(margin|margins|profit|profitability|markup)\b/iu', $lower) &&
+            !preg_match('/\b(should\s+i|how\s+to\s+set|how\s+to\s+price|pricing\s+strategy|recommend|ideal)\b/i', $lower)
+        );
+
+        // Low-stock data lookup: "What is low in stock?", "running low", "short on stock", "stock is low"
+        $isLowStockLookup = (bool)preg_match('/\b(low\s+(?:in|on)\s+stock|running\s+low|low\s+stock|what\s+is\s+low|short\s+on\s+stock|stock\s+is\s+low|kam\s+stock|kya\s+kam\s+hai|stock\s+kam\s+hai|iruppu\s+kuraivu|enna\s+kuraivu)\b|(कम\s+स्टॉक|स्टॉक\s+कम|क्या\s+कम\s+है|कम\s+माल|स्टॉक\s+खत्म|குறைவான\s+இருப்பு|இருப்பு\s+குறைவு|ஸ்டாக்\s+குறைவு|என்ன\s+குறைவு|குறைவாக\s+உள்ள)/iu', $lower);
+
         // 4. Evaluate Lookup Signals
         $hasLookupCue = false;
         $lookupConfidence = 0.0;
 
-        if ($isAppHelp || $isPureReorderLookup || $isEntityList || $isDataReport || $isConfiguredSalesPlan || $isDocumentRequest || $isStockValueQuery) {
+        if ($isAppHelp || $isPureReorderLookup || $isEntityList || $isDataReport || $isConfiguredSalesPlan || $isDocumentRequest || $isStockValueQuery || $isCategoryMarginQuery || $isLowStockLookup) {
             $hasLookupCue = true;
             $lookupConfidence = 0.99;
         } elseif ($isPureCount) {
@@ -1332,6 +1348,12 @@ class IntentEngine {
             $candidates['sales_today'] = 0.88;
         }
 
+        // Category margins vs Profit Margin vs Product Info
+        if (!empty($matchedConcepts['category']) && !empty($matchedConcepts['profit']) &&
+            !preg_match('/\b(should\s+i|how\s+to\s+set|how\s+to\s+price|pricing|strategy|suggest|recommend|ideal|average|industry)\b/i', $lower)) {
+            $candidates['category_margins'] = 0.99;
+        }
+
         // Profit Margin vs Product Info
         if (!empty($matchedConcepts['profit'])) {
             if (preg_match('/\b(should\s+i|how\s+to\s+set|how\s+to\s+price|pricing|strategy|suggest|recommend|ideal|average|industry)\b/i', $lower)) {
@@ -1635,6 +1657,11 @@ class IntentEngine {
                     $res = AiTools::getTotalInventoryCount($pdo, $shopId);
                     $formatted = AiEngine::formatTotalInventoryResponse($res['result'], $lang);
                 }
+                break;
+
+            case 'category_margins':
+                $res = AiTools::getCategoryMargins($pdo, $shopId);
+                $formatted = AiEngine::formatCategoryMarginsResponse($res['result'], $lang);
                 break;
 
             case 'categories':
