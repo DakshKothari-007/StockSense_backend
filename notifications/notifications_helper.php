@@ -51,9 +51,9 @@ function get_shop_notifications(PDO $pdo, int $shopOwnerId, array $options = [])
 
         $stmtExp = $pdo->prepare("
             SELECT
-                COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date < ? THEN 1 ELSE 0 END), 0) AS expired_count,
-                COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date >= ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS urgent_count,
-                COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date > ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS watch_count
+                COALESCE(SUM(CASE WHEN units > 0 AND expiry_date IS NOT NULL AND expiry_date < ? THEN 1 ELSE 0 END), 0) AS expired_count,
+                COALESCE(SUM(CASE WHEN units > 0 AND expiry_date IS NOT NULL AND expiry_date >= ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS urgent_count,
+                COALESCE(SUM(CASE WHEN units > 0 AND expiry_date IS NOT NULL AND expiry_date > ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS watch_count
             FROM products
             WHERE shop_owner_id = ?
               AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%'))

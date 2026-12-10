@@ -228,4 +228,187 @@ class AiOfferAdvisor {
         AiEngine::setCachedResponse($pdo, $shopId, $cacheKey, 'expiry_plan', $chosen, 86400);
         return $chosen;
     }
+
+    private static function buildRuleFallback(array $planData, string $lang): array {
+        $ruleChoice = $planData['rule_choice'] ?? 'balanced';
+        $pairs = $planData['pair_candidates'] ?? [];
+        $defaultPairId = !empty($pairs) ? (int)$pairs[0]['product_id'] : null;
+        $defaultPairName = $defaultPairId ? ($pairs[0]['name'] ?? null) : null;
+
+        return [
+            'chosen_plan' => $ruleChoice,
+            'reason' => self::limitText(self::templateReason($ruleChoice, $lang), 200),
+            'tip' => self::limitText(self::templateTip($defaultPairId !== null, $defaultPairName, $lang), 120),
+            'pair_product_id' => $defaultPairId,
+            'pair_product_name' => $defaultPairName,
+            'source' => 'rules',
+        ];
+    }
+
+    private static function validateAiItem(array $decoded, array $planData, string $lang): ?array {
+        $plan = (string)($decoded['plan'] ?? '');
+        if (!in_array($plan, ['gentle', 'balanced', 'aggressive'], true)) {
+            return null;
+        }
+
+        $pairs = $planData['pair_candidates'] ?? [];
+        $pairIds = array_map('intval', array_column($pairs, 'product_id'));
+        $pairNamesById = [];
+        foreach ($pairs as $p) {
+            $pairNamesById[(int)$p['product_id']] = $p['name'];
+        }
+
+        $pairId = isset($decoded['pair_product_id']) && is_numeric($decoded['pair_product_id'])
+            ? (int)$decoded['pair_product_id']
+            : null;
+        if ($pairId !== null && !in_array($pairId, $pairIds, true)) {
+            $pairId = null;
+        }
+        $pairName = $pairId !== null ? ($pairNamesById[$pairId] ?? null) : null;
+
+        $reason = trim((string)($decoded['reason'] ?? ''));
+        if ($reason === '' || self::containsPriceOrPercent($reason) || self::containsDiscountClaim($reason)) {
+            $reason = self::templateReason($plan, $lang);
+        }
+        $reason = self::limitText($reason, 200);
+
+        $tip = trim((string)($decoded['tip'] ?? ''));
+        if ($tip === '' || self::containsPriceOrPercent($tip)) {
+            $tip = self::templateTip($pairId !== null, $pairName, $lang);
+        } else {
+            $tip = self::normalizeTip($tip, $pairName, $lang);
+        }
+        $tip = self::limitText($tip, 120);
+
+        return [
+            'chosen_plan' => $plan,
+            'reason' => $reason,
+            'tip' => $tip,
+            'pair_product_id' => $pairId,
+            'pair_product_name' => $pairName,
+            'source' => 'ai',
+        ];
+    }
+
+    public static function choosePlansBatch(
+        PDO $pdo,
+        int $shopId,
+        array $planDataList,
+        string $lang = 'en',
+        bool $allowAi = true
+    ): array {
+        if (empty($planDataList)) {
+            return ['advice_by_id' => [], 'source' => 'rules'];
+        }
+
+        $adviceById = [];
+        $sigItems = [];
+        foreach ($planDataList as $pd) {
+            $f = $pd['facts'];
+            $pid = (int)$f['product_id'];
+            $adviceById[$pid] = self::buildRuleFallback($pd, $lang);
+            $sigItems[] = [
+                'id' => $pid,
+                'u' => (int)$f['units'],
+                'p' => number_format((float)$f['price'], 2, '.', ''),
+            ];
+        }
+
+        if (!$allowAi) {
+            return ['advice_by_id' => $adviceById, 'source' => 'rules'];
+        }
+
+        usort($sigItems, fn($a, $b) => $a['id'] <=> $b['id']);
+        $todayStr = ExpiryHelper::todayInKolkata()->format('Y-m-d');
+        $cacheKey = "expiry_plan_all:{$shopId}:{$todayStr}:{$lang}:" . md5(json_encode($sigItems));
+
+        $cached = AiEngine::getCachedResponse($pdo, $shopId, $cacheKey);
+        if ($cached !== null && isset($cached['advice_by_id']) && is_array($cached['advice_by_id'])) {
+            return $cached;
+        }
+
+        $rateCheck = AiEngine::checkRateLimits($pdo, $shopId);
+        if (!$rateCheck['allowed']) {
+            return ['advice_by_id' => $adviceById, 'source' => 'rules'];
+        }
+
+        $ranked = $planDataList;
+        usort($ranked, fn($a, $b) => ($b['value_at_risk'] <=> $a['value_at_risk']) ?: ((int)$a['facts']['product_id'] <=> (int)$b['facts']['product_id']));
+        $batch = array_slice($ranked, 0, 15);
+        $batchById = [];
+        $productBlocks = [];
+
+        foreach ($batch as $pd) {
+            $f = $pd['facts'];
+            $pid = (int)$f['product_id'];
+            $batchById[$pid] = $pd;
+            $planSummaries = [];
+            foreach ($pd['plans'] as $k => $p) {
+                $planSummaries[] = "{$k}(peak {$p['peak_discount_pct']}%," . count($p['rows']) . "d)";
+            }
+            $pairs = $pd['pair_candidates'] ?? [];
+            $pairSummaries = empty($pairs)
+                ? 'none'
+                : implode('; ', array_map(fn($p) => "id={$p['product_id']} {$p['name']}", $pairs));
+            $productBlocks[] = "product_id={$pid} | {$f['name']} | units={$f['units']} | avg_daily={$f['avg_daily_sales']} | days_left={$f['days_to_expiry']} | at_risk={$pd['at_risk_units']} | urgency={$pd['urgency']} | margin=" . ($pd['margin_pct'] ?? 'unknown') . " | plans=" . implode(',', $planSummaries) . " | pairs={$pairSummaries}";
+        }
+
+        $langName = ($lang === 'hi') ? 'Hindi' : (($lang === 'ta') ? 'Tamil' : 'English');
+        $prompt = "Choose the best clearance plan for each expiring retail product below.\n"
+            . implode("\n", $productBlocks) . "\n"
+            . "Rules: Reply in {$langName}. Do NOT mention any prices, currency symbols, or percentages. "
+            . "Do NOT use words like \"maximum\", \"highest possible\", or make any claim about the size of the discount. "
+            . "The reason must ONLY explain the choice of plan (gentle, balanced, or aggressive) based on sales speed and urgency.\n"
+            . "Respond with STRICT JSON ARRAY ONLY (no markdown): "
+            . '[{"product_id":123,"plan":"gentle|balanced|aggressive","reason":"max 200 chars","tip":"max 120 chars","pair_product_id":null}]';
+
+        $contents = [['role' => 'user', 'parts' => [['text' => $prompt]]]];
+        $anyAiSuccess = false;
+
+        for ($attempt = 1; $attempt <= 2; $attempt++) {
+            $res = GeminiClient::generateContent($contents, 'You are a retail clearance advisor. Output strict JSON array only.', [], $shopId, ['timeout' => 25]);
+            if (empty($res['success']) || empty($res['text'])) {
+                break;
+            }
+
+            $raw = trim((string)$res['text']);
+            $raw = preg_replace('/^```(?:json)?\s*|\s*```$/i', '', $raw);
+            $decoded = json_decode($raw, true);
+
+            if (!is_array($decoded) || (!empty($decoded) && !isset($decoded[0]))) {
+                continue;
+            }
+
+            $byPid = [];
+            foreach ($decoded as $item) {
+                if (is_array($item) && isset($item['product_id']) && is_numeric($item['product_id'])) {
+                    $byPid[(int)$item['product_id']] = $item;
+                }
+            }
+
+            foreach ($batchById as $pid => $pd) {
+                if (!isset($byPid[$pid])) {
+                    continue;
+                }
+                $validated = self::validateAiItem($byPid[$pid], $pd, $lang);
+                if ($validated !== null) {
+                    $adviceById[$pid] = $validated;
+                    $anyAiSuccess = true;
+                }
+            }
+            break;
+        }
+
+        $result = [
+            'advice_by_id' => $adviceById,
+            'source' => $anyAiSuccess ? 'ai' : 'rules',
+        ];
+
+        if ($anyAiSuccess) {
+            AiEngine::incrementUsage($pdo, $shopId);
+            AiEngine::setCachedResponse($pdo, $shopId, $cacheKey, 'expiry_plan_all', $result, 86400);
+        }
+
+        return $result;
+    }
 }

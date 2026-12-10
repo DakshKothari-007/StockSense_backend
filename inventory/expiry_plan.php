@@ -161,6 +161,19 @@ try {
         ];
     }
 
+    $expiredLossTotal = 0.0;
+    try {
+        $woStmt = $pdo->prepare("
+            SELECT COALESCE(SUM(cost_value), 0)
+            FROM stock_write_offs
+            WHERE shop_owner_id = ? AND reason = 'expired' AND created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)
+        ");
+        $woStmt->execute([$shopOwnerId]);
+        $expiredLossTotal = round((float)$woStmt->fetchColumn(), 2);
+    } catch (Throwable $e) {
+        $expiredLossTotal = 0.0;
+    }
+
     http_response_code(200);
     echo json_encode([
         "status" => true,
@@ -170,6 +183,7 @@ try {
             "items" => $items,
             "expired_items" => $expiredItems,
             "on_track_items" => $onTrackItems,
+            "expired_loss_total" => $expiredLossTotal,
             "source" => $batchResult["source"] ?? "rules",
         ]
     ]);

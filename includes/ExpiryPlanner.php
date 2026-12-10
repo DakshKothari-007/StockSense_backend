@@ -128,6 +128,9 @@ class ExpiryPlanner {
         $onTrackItems = [];
 
         foreach ($rows as $row) {
+            if ((int)$row['units'] <= 0) {
+                continue;
+            }
             $pid = (int)$row['id'];
             $velocity = self::getProductVelocity($pdo, $shopId, $pid);
             $expMeta = ExpiryHelper::compute($row['mfg_date'] ?? null, $row['expiry_date'] ?? null, $todayDt);
@@ -143,10 +146,6 @@ class ExpiryPlanner {
                     'loss_at_cost' => round((float)$planData['loss'], 2),
                     'action' => 'Remove from shelf',
                 ];
-                continue;
-            }
-
-            if ((int)$row['units'] <= 0) {
                 continue;
             }
 

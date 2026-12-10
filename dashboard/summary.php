@@ -94,9 +94,9 @@ try {
             COALESCE(SUM(units * price), 0) AS total_stock_value,
             COALESCE(SUM(CASE WHEN units > 0 AND min_stock_threshold > 0 AND units <= min_stock_threshold THEN 1 ELSE 0 END), 0) AS low_stock_count,
             COALESCE(SUM(CASE WHEN units = 0 THEN 1 ELSE 0 END), 0) AS out_of_stock_count,
-            COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date < ? THEN 1 ELSE 0 END), 0) AS expired_count,
-            COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date >= ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS urgent_count,
-            COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date > ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS watch_count
+            COALESCE(SUM(CASE WHEN units > 0 AND expiry_date IS NOT NULL AND expiry_date < ? THEN 1 ELSE 0 END), 0) AS expired_count,
+            COALESCE(SUM(CASE WHEN units > 0 AND expiry_date IS NOT NULL AND expiry_date >= ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS urgent_count,
+            COALESCE(SUM(CASE WHEN units > 0 AND expiry_date IS NOT NULL AND expiry_date > ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS watch_count
         FROM products
         WHERE shop_owner_id = ? AND {$activeProductCondition}
     ");
@@ -114,6 +114,19 @@ try {
     $expiredCount = (int)$agg['expired_count'];
     $urgentCount = (int)$agg['urgent_count'];
     $watchCount = (int)$agg['watch_count'];
+
+    $expiredLossTotal = 0.0;
+    try {
+        $woStmt = $pdo->prepare("
+            SELECT COALESCE(SUM(cost_value), 0)
+            FROM stock_write_offs
+            WHERE shop_owner_id = ? AND reason = 'expired' AND created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)
+        ");
+        $woStmt->execute([$ownerId]);
+        $expiredLossTotal = round((float)$woStmt->fetchColumn(), 2);
+    } catch (Throwable $e) {
+        $expiredLossTotal = 0.0;
+    }
 
     // 4. Low Stock Items List (units > 0 AND units <= min_stock_threshold AND min_stock_threshold > 0)
     $lowStockStmt = $pdo->prepare("
@@ -452,7 +465,8 @@ try {
                 "slow_moving_count" => $slowMovingCount,
                 "watch_count" => $watchCount,
                 "urgent_count" => $urgentCount,
-                "expired_count" => $expiredCount
+                "expired_count" => $expiredCount,
+                "expired_loss_total" => $expiredLossTotal
             ],
             "top_selling_products" => $topSellingProducts,
             "alerts" => [
