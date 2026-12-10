@@ -1554,25 +1554,28 @@ class AiTools {
             }
         }
 
-        if ($targetProduct === null) {
-            // Pick highest-urgency / earliest expiring active product within 30 days
-            $stmt = $pdo->prepare("
-                SELECT id
-                FROM products
-                WHERE shop_owner_id = ?
-                  AND expiry_date IS NOT NULL
-                  AND expiry_date >= ?
-                  AND expiry_date <= ?
-                  AND units > 0
-                  AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%'))
-                ORDER BY expiry_date ASC, units DESC, id ASC
-                LIMIT 1
-            ");
-            $stmt->execute([$shopId, $todayStr, $watchEndStr]);
-            $row = $stmt->fetch(PDO::FETCH_ASSOC);
-            if ($row) {
-                $targetProduct = (int)$row['id'];
-            }
+        if ($productQuery === null || trim($productQuery) === '') {
+            $shopPlan = ExpiryPlanner::buildShopPlan($pdo, $shopId, $todayDt);
+            $offerPlans = $shopPlan['offer_plans'];
+            $expiredItems = $shopPlan['expired_items'];
+            $batch = AiOfferAdvisor::choosePlansBatch($pdo, $shopId, $offerPlans, $lang, true);
+
+            return [
+                'result' => [
+                    'mode' => 'all',
+                    'found' => !empty($offerPlans) || !empty($expiredItems),
+                    'offer_plans' => $offerPlans,
+                    'advice_by_id' => $batch['advice_by_id'],
+                    'expired_items' => $expiredItems,
+                    'on_track_items' => $shopPlan['on_track_items'],
+                    'source' => $batch['source'],
+                ],
+                'cards' => [],
+                'actions' => [
+                    ['label' => 'View plan', 'target' => 'expiry_plan'],
+                    ['label' => 'View inventory', 'target' => 'inventory']
+                ]
+            ];
         }
 
         if ($targetProduct === null) {

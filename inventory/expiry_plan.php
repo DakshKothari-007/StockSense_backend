@@ -31,6 +31,7 @@ requireOwner($owner);
 $shopOwnerId = (int)$owner["id"];
 
 $productId = isset($_GET["product_id"]) ? (int)$_GET["product_id"] : 0;
+$allowAi = !isset($_GET["ai"]) || (string)$_GET["ai"] !== "0";
 $lang = strtolower(trim((string)($_GET["lang"] ?? "en")));
 if (!in_array($lang, ["en", "hi", "ta"], true)) {
     $lang = "en";
@@ -49,7 +50,7 @@ try {
             exit;
         }
 
-        $advice = AiOfferAdvisor::choosePlan($pdo, $shopOwnerId, $planData, $lang, true);
+        $advice = AiOfferAdvisor::choosePlan($pdo, $shopOwnerId, $planData, $lang, $allowAi);
 
         http_response_code(200);
         echo json_encode([
@@ -80,66 +81,96 @@ try {
         exit;
     }
 
-    // No product_id: list all watch, urgent, and expired products with rule-based summary (no AI)
-    $todayDt = ExpiryHelper::todayInKolkata();
-    $watchEndStr = $todayDt->modify('+' . ExpiryHelper::EXPIRY_WATCH_DAYS . ' days')->format('Y-m-d');
+    // No product_id: list all watch and urgent products with batched AI (up to 15), plus expired_items and on_track_items
+    $shopPlan = ExpiryPlanner::buildShopPlan($pdo, $shopOwnerId);
+    $offerPlans = $shopPlan["offer_plans"];
+    $expiredItems = $shopPlan["expired_items"];
+    $onTrackItems = $shopPlan["on_track_items"];
 
-    $stmt = $pdo->prepare("
-        SELECT id, shop_owner_id, name, sku, category, price, cost_price, units, min_stock_threshold, mfg_date, expiry_date, status, icon_key
-        FROM products
-        WHERE shop_owner_id = ?
-          AND expiry_date IS NOT NULL
-          AND expiry_date <= ?
-          AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%'))
-        ORDER BY expiry_date ASC, id ASC
-    ");
-    $stmt->execute([$shopOwnerId, $watchEndStr]);
-    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $batchResult = AiOfferAdvisor::choosePlansBatch($pdo, $shopOwnerId, $offerPlans, $lang, $allowAi);
+    $adviceById = $batchResult["advice_by_id"];
 
     $items = [];
-    foreach ($rows as $row) {
-        $pid = (int)$row["id"];
-        $velocity = ExpiryPlanner::getProductVelocity($pdo, $shopOwnerId, $pid);
-        $planData = ExpiryPlanner::buildForProductArray($row, $velocity, [], $todayDt);
+    foreach ($offerPlans as $planData) {
         $facts = $planData["facts"];
+        $pid = (int)$facts["product_id"];
+        $advice = $adviceById[$pid] ?? [
+            "chosen_plan" => $planData["rule_choice"] ?? "balanced",
+            "reason" => "",
+            "tip" => "",
+            "pair_product_name" => null,
+            "source" => "rules",
+        ];
+
+        $chosenKey = $advice["chosen_plan"] ?? ($planData["rule_choice"] ?? "balanced");
+        $chosenPlan = $planData["plans"][$chosenKey] ?? reset($planData["plans"]);
+        $chosenRowsRaw = $chosenPlan["rows"] ?? [];
+        $firstRow = $chosenRowsRaw[0] ?? null;
+
+        $formatRows = function (array $rawRows): array {
+            $out = [];
+            foreach ($rawRows as $r) {
+                $out[] = [
+                    "date" => (string)($r["date"] ?? ""),
+                    "days_left" => isset($r["days_left"]) ? (int)$r["days_left"] : 0,
+                    "discount_pct" => (int)($r["discount_pct"] ?? 0),
+                    "price" => round((float)($r["offer_price"] ?? 0), 2),
+                    "is_summary" => !empty($r["is_summary"]),
+                    "label" => (string)($r["label"] ?? ""),
+                ];
+            }
+            return $out;
+        };
+
+        $formattedPlans = [];
+        foreach (["gentle", "balanced", "aggressive"] as $pKey) {
+            $pObj = $planData["plans"][$pKey] ?? null;
+            if (!$pObj) {
+                continue;
+            }
+            $formattedPlans[$pKey] = [
+                "key" => $pKey,
+                "label" => $pObj["label"],
+                "peak_discount_pct" => $pObj["peak_discount_pct"],
+                "rows" => $formatRows($pObj["rows"] ?? []),
+            ];
+        }
+
+        $marginNote = !empty($chosenPlan["was_clamped"])
+            ? "Limited to {$chosenPlan['peak_discount_pct']}% to keep your price above cost."
+            : null;
 
         $items[] = [
             "product_id" => $pid,
             "name" => $facts["name"],
-            "sku" => $facts["sku"],
-            "category" => $facts["category"],
             "units" => $facts["units"],
-            "price" => $facts["price"],
-            "cost_price" => $facts["cost_price"],
-            "mfg_date" => $facts["mfg_date"],
-            "expiry_date" => $facts["expiry_date"],
-            "days_to_expiry" => $facts["days_to_expiry"],
+            "days_left" => $facts["days_to_expiry"],
             "expiry_status" => $facts["expiry_status"],
-            "avg_daily_sales" => $facts["avg_daily_sales"],
             "at_risk_units" => $planData["at_risk_units"],
-            "urgency" => $planData["urgency"],
             "value_at_risk" => $planData["value_at_risk"],
-            "loss" => $planData["loss"],
-            "suggested_plan" => $planData["rule_choice"],
-            "status" => $planData["status"],
-            "action" => $planData["action"],
-            "note" => $planData["note"],
+            "chosen_plan" => $chosenKey,
+            "today_discount_pct" => $firstRow ? (int)$firstRow["discount_pct"] : 0,
+            "today_price" => $firstRow ? round((float)$firstRow["offer_price"], 2) : $facts["price"],
+            "rows" => $formatRows($chosenRowsRaw),
+            "plans" => $formattedPlans,
+            "reason" => $advice["reason"],
+            "tip" => $advice["tip"],
+            "pair_product_name" => $advice["pair_product_name"] ?? null,
+            "margin_note" => $marginNote,
+            "source" => $advice["source"],
         ];
     }
-
-    usort($items, function ($a, $b) {
-        $cmp = ($b["value_at_risk"] <=> $a["value_at_risk"]);
-        if ($cmp !== 0) return $cmp;
-        return ($a["days_to_expiry"] ?? 9999) <=> ($b["days_to_expiry"] ?? 9999);
-    });
 
     http_response_code(200);
     echo json_encode([
         "status" => true,
-        "message" => "Expiring products summary retrieved successfully.",
+        "message" => "Expiring products offer plans retrieved successfully.",
         "data" => [
             "count" => count($items),
-            "items" => $items
+            "items" => $items,
+            "expired_items" => $expiredItems,
+            "on_track_items" => $onTrackItems,
+            "source" => $batchResult["source"] ?? "rules",
         ]
     ]);
 } catch (Throwable $e) {

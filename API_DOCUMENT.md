@@ -1951,7 +1951,7 @@ Dukaan Mitra is the app's built-in intelligent AI assistant for shop owners. It 
     }
   }
   ```
-  *(Note: `plan_card` is only present on `expiry_plan` replies and `expiring_list` is only present on `expiring_products` replies; older clients safely ignore them.)*
+  *(Note: `plan_card` is present on named `expiry_plan` replies, `plan_summary_list` and `expired_items` on all-products `expiry_plan` replies, and `expiring_list` on `expiring_products` replies; older clients safely ignore them.)*
 
 ##### Special Intent: Stock Valuation (`stock_value`)
 - **Triggers**: Queries inquiring about money, capital, or rupee worth tied up or stuck in inventory across English, Hindi, Tamil, Hinglish, and Tanglish (e.g., *"How much money is stuck in low stock?"*, *"money stuck in slow stock"*, *"what is my total dead stock worth"*, *"स्टॉक में कितना पैसा अटका है"*, *"பணம் முடங்கி இருக்கும் சரக்கு"*).
@@ -2202,7 +2202,7 @@ Returns the authenticated caller's session identity (`role`: `"owner"` or `"staf
 - **Notifications (`type: "expiry"`)**: Aggregated once per day per shop (`"N products expire within 30 days"`, `"N products expire within 10 days, act now"`, `"N products have expired"`). Push notifications are sent once per day via `PushNotifier` / `push_log` dedupe for `urgent` and `expired` only.
 - **Offer Plan (`GET inventory/expiry_plan.php`, Owner-Only — `403` for Staff)**:
   - With `?product_id=N&lang=en|hi|ta`: returns `facts`, all 3 deterministic `plans` (`gentle` 10%, `balanced` 15%, `aggressive` 20%, clamped to `floor((price - cost)/price*100) - 5` or 15% when cost missing, offer prices rounded and never below cost), `chosen_plan`, `reason`, `tip`, `pair_product_id`, `pair_product_name`, `source` (`"ai"` or `"rules"`), `at_risk_units`, `value_at_risk`. Cached daily in `ai_cache` (`cache_type: "expiry_plan"`).
-  - Without `product_id`: returns all `watch`, `urgent`, and `expired` products sorted by `value_at_risk` descending with rule-based `suggested_plan`, no AI calls.
+  - Without `product_id` (supports `?ai=0` to skip Gemini and use rules only): returns `items` (all `watch` and `urgent` products needing an offer, sorted `urgent` first then `value_at_risk` descending, with `chosen_plan`, `today_discount_pct`, `today_price`, `rows`, `plans`, `reason`, `tip`, `pair_product_name`, `margin_note`, `source`), `expired_items` (`product_id`, `name`, `units`, `loss_at_cost`, `action: "Remove from shelf"`), and `on_track_items` (`name`, `days_left`, `"no plan"`). Uses one batched Gemini call for up to 15 products cached daily in `ai_cache` (`cache_type: "expiry_plan_all"`).
 
 ### Staff Access Rules & Data Hiding
 - **Allowed for `role = "staff"`**:

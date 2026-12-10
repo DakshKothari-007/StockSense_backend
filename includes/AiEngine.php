@@ -1428,6 +1428,71 @@ EOT;
             return ['answer' => $msg, 'cards' => [], 'actions' => $actions, 'suggestions' => [], '_answered_by' => 'rules'];
         }
 
+        if (($data['mode'] ?? '') === 'all') {
+            $offerPlans = $data['offer_plans'] ?? [];
+            $adviceById = $data['advice_by_id'] ?? [];
+            $expiredItems = $data['expired_items'] ?? [];
+            $batchSource = (($data['source'] ?? 'rules') === 'ai') ? 'ai' : 'rules';
+
+            $planSummaryList = [];
+            $lines = [];
+            foreach ($offerPlans as $pd) {
+                $f = $pd['facts'];
+                $pid = (int)$f['product_id'];
+                $adv = $adviceById[$pid] ?? ['chosen_plan' => $pd['rule_choice'] ?? 'balanced'];
+                $chosenKey = $adv['chosen_plan'] ?? ($pd['rule_choice'] ?? 'balanced');
+                $chosenPlan = $pd['plans'][$chosenKey] ?? reset($pd['plans']);
+                $firstRow = $chosenPlan['rows'][0] ?? null;
+                $todayDisc = $firstRow ? (int)$firstRow['discount_pct'] : 0;
+                $todayPrice = $firstRow ? round((float)$firstRow['offer_price'], 2) : (float)$f['price'];
+                $daysLeft = (int)($f['days_to_expiry'] ?? 0);
+
+                $planSummaryList[] = [
+                    'product_id' => $pid,
+                    'name' => (string)$f['name'],
+                    'chosen_plan' => (string)$chosenKey,
+                    'today_discount_pct' => $todayDisc,
+                    'today_price' => $todayPrice,
+                    'days_left' => $daysLeft,
+                ];
+
+                if (count($lines) < 8) {
+                    $planLabel = ucfirst($chosenKey);
+                    $priceRs = (int)round($todayPrice);
+                    $lines[] = "{$f['name']}: {$daysLeft} days left, {$planLabel} plan, today {$todayDisc}% off, Rs {$priceRs}";
+                }
+            }
+
+            if (count($offerPlans) > 8) {
+                $more = count($offerPlans) - 8;
+                $lines[] = "and {$more} more, open the plan page.";
+            }
+
+            if (!empty($expiredItems)) {
+                if (!empty($lines)) {
+                    $lines[] = '';
+                }
+                $lines[] = 'Expired items (Remove from shelf):';
+                foreach ($expiredItems as $ex) {
+                    $lossRs = (int)round((float)($ex['loss_at_cost'] ?? 0));
+                    $lines[] = "{$ex['name']}: Remove from shelf, loss Rs {$lossRs}";
+                }
+            }
+
+            $answer = implode("\n", $lines);
+            return [
+                'answer' => $answer,
+                'cards' => [],
+                'actions' => $actions,
+                'suggestions' => [
+                    ['label' => 'Expiring products', 'message' => 'What is expiring soon?']
+                ],
+                'plan_summary_list' => $planSummaryList,
+                'expired_items' => $expiredItems,
+                '_answered_by' => ($batchSource === 'ai') ? 'gemini' : 'rules',
+            ];
+        }
+
         $planData = $data['plan_data'];
         $advice = $data['advice'];
         $facts = $planData['facts'];
@@ -2743,6 +2808,12 @@ EOT;
         }
         if (array_key_exists('expiring_list', $rawResult)) {
             $result['expiring_list'] = $rawResult['expiring_list'];
+        }
+        if (array_key_exists('plan_summary_list', $rawResult)) {
+            $result['plan_summary_list'] = $rawResult['plan_summary_list'];
+        }
+        if (array_key_exists('expired_items', $rawResult)) {
+            $result['expired_items'] = $rawResult['expired_items'];
         }
 
         // Increment usage and store in cache (5 minutes TTL)

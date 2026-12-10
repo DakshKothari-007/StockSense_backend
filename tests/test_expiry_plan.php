@@ -144,15 +144,22 @@ try {
     $staffToken = 'tok_st_' . bin2hex(random_bytes(8));
     $pdo->prepare("INSERT INTO tokens (user_id, staff_id, role, token_hash, expires_at) VALUES (101, 1, 'staff', ?, DATE_ADD(NOW(), INTERVAL 1 DAY))")->execute([hash('sha256', $staffToken)]);
 
-    // Products: #10 Amul Milk (10d left, 40 units), #11 Bread (pair), #12 Expired Curd (-1d)
+    // Products: #10 Amul Milk (10d urgent, 40 units), #11 Bread (pair), #12 Expired Curd (-1d), #13 Watch Paneer (20d watch, 20 units), #14 Fast Yogurt (25d watch, on_track)
     $dMfg = $today->modify('-5 days')->format('Y-m-d');
     $d10 = $today->modify('+10 days')->format('Y-m-d');
+    $d20 = $today->modify('+20 days')->format('Y-m-d');
+    $d25 = $today->modify('+25 days')->format('Y-m-d');
     $dExp = $today->modify('-1 day')->format('Y-m-d');
     $pdo->exec("INSERT INTO products (id, shop_owner_id, name, sku, category, price, cost_price, units, min_stock_threshold, mfg_date, expiry_date, status) VALUES
         (10, 101, 'Amul Gold Milk', 'MILK-10', 'Dairy', 100.00, 60.00, 40, 10, '{$dMfg}', '{$d10}', 'In stock'),
         (11, 101, 'Brown Bread', 'BRD-11', 'Bakery', 50.00, 35.00, 20, 5, NULL, NULL, 'In stock'),
-        (12, 101, 'Expired Curd', 'CRD-12', 'Dairy', 40.00, 25.00, 10, 5, '{$dMfg}', '{$dExp}', 'In stock')
+        (12, 101, 'Expired Curd', 'CRD-12', 'Dairy', 40.00, 25.00, 10, 5, '{$dMfg}', '{$dExp}', 'In stock'),
+        (13, 101, 'Watch Paneer', 'PNR-13', 'Dairy', 80.00, 50.00, 20, 5, '{$dMfg}', '{$d20}', 'In stock'),
+        (14, 101, 'Fast Yogurt', 'YGT-14', 'Dairy', 60.00, 40.00, 5, 2, '{$dMfg}', '{$d25}', 'In stock')
     ");
+    $dSaleOld = $today->modify('-15 days')->format('Y-m-d H:i:s');
+    $pdo->exec("INSERT INTO sales (id, shop_owner_id, total_amount, sale_date) VALUES (1, 101, 900.00, '{$dSaleOld}')");
+    $pdo->exec("INSERT INTO sales_items (sale_id, product_id, quantity, unit_price, line_total) VALUES (1, 14, 15, 60.00, 900.00)");
 
     // 6. AI Advisor mocked cases
     $planDb = ExpiryPlanner::buildForProductArray([
@@ -273,6 +280,69 @@ try {
     check('Gemini down falls back to rule choice', $resDown['source'] === 'rules' && $resDown['chosen_plan'] === 'balanced');
     GeminiClient::setMockHandler(null);
 
+    // 6f. Batched AI tests: partial bad item fallback, cache hit, >15 products, Gemini down, ai=0
+    $pdo->exec("DELETE FROM ai_cache WHERE cache_type = 'expiry_plan_all'");
+    $planList17 = [];
+    for ($k = 1; $k <= 17; $k++) {
+        $pidK = 100 + $k;
+        $planList17[] = ExpiryPlanner::buildForProductArray([
+            'id' => $pidK, 'name' => "Batch Item {$k}", 'sku' => "BI-{$k}", 'category' => 'Dairy',
+            'units' => 20 + (18 - $k), 'price' => 100.0, 'cost_price' => 60.0,
+            'mfg_date' => $dMfg, 'expiry_date' => $d10,
+        ], 0.2, [], $today);
+    }
+
+    // One bad item (102 has invalid plan) among valid ones; >15 items (116, 117 beyond 15 -> rules)
+    $batchCalls = 0;
+    GeminiClient::setMockHandler(function () use (&$batchCalls) {
+        $batchCalls++;
+        $arr = [];
+        for ($k = 1; $k <= 15; $k++) {
+            $pidK = 100 + $k;
+            $arr[] = [
+                'product_id' => $pidK,
+                'plan' => ($k === 2) ? 'invalid_plan' : 'aggressive',
+                'reason' => 'Fast clearance needed before expiry.',
+                'tip' => 'Place near counter.',
+                'pair_product_id' => null,
+            ];
+        }
+        return ['candidates' => [['content' => ['parts' => [['text' => json_encode($arr)]]]]]];
+    });
+    $bRes = AiOfferAdvisor::choosePlansBatch($pdo, 101, $planList17, 'en', true);
+    $advMap = $bRes['advice_by_id'];
+    check('Batched AI: valid items get ai, bad item 102 falls back to rules, >15 (116,117) use rules',
+        $batchCalls === 1
+        && ($advMap[101]['source'] ?? '') === 'ai' && ($advMap[101]['chosen_plan'] ?? '') === 'aggressive'
+        && ($advMap[102]['source'] ?? '') === 'rules'
+        && ($advMap[115]['source'] ?? '') === 'ai'
+        && ($advMap[116]['source'] ?? '') === 'rules'
+        && ($advMap[117]['source'] ?? '') === 'rules'
+    );
+
+    // Cache hit on second batch call
+    $bResCached = AiOfferAdvisor::choosePlansBatch($pdo, 101, $planList17, 'en', true);
+    check('Batched AI cache hit (expiry_plan_all, no extra Gemini call)', $batchCalls === 1 && ($bResCached['advice_by_id'][101]['chosen_plan'] ?? '') === 'aggressive');
+
+    // ai=0 skips Gemini and uses rules
+    $bResNoAi = AiOfferAdvisor::choosePlansBatch($pdo, 101, $planList17, 'en', false);
+    check('Batched AI with allowAi=false (ai=0) uses rules only without Gemini call',
+        $batchCalls === 1
+        && ($bResNoAi['source'] ?? '') === 'rules'
+        && ($bResNoAi['advice_by_id'][101]['source'] ?? '') === 'rules'
+    );
+
+    // Gemini down for batch
+    $pdo->exec("DELETE FROM ai_cache WHERE cache_type = 'expiry_plan_all'");
+    GeminiClient::setMockHandler(fn() => ['error' => ['message' => 'HTTP 503']]);
+    $bResDown = AiOfferAdvisor::choosePlansBatch($pdo, 101, array_slice($planList17, 0, 3), 'en', true);
+    check('Batched AI Gemini down falls back to rules for all',
+        ($bResDown['source'] ?? '') === 'rules'
+        && ($bResDown['advice_by_id'][101]['source'] ?? '') === 'rules'
+        && ($bResDown['advice_by_id'][102]['source'] ?? '') === 'rules'
+    );
+    GeminiClient::setMockHandler(null);
+
     // 7. HTTP tests: expiry_plan.php + ai/chat.php
     $backendDir = realpath(__DIR__ . '/..');
     $env = getenv();
@@ -290,10 +360,30 @@ try {
     $otherPlan = httpReq('GET', "{$baseUrl}/inventory/expiry_plan.php?product_id=10", null, $ownerBToken);
     check('Tenant isolation: Owner B gets 404 on Owner A product plan', $otherPlan['code'] === 404);
 
-    // List mode (no product_id)
-    $listPlan = httpReq('GET', "{$baseUrl}/inventory/expiry_plan.php", null, $ownerAToken);
-    $lpItems = $listPlan['json']['data']['items'] ?? [];
-    check('List mode returns watch/urgent/expired sorted by value_at_risk desc', $listPlan['code'] === 200 && count($lpItems) === 2 && (int)$lpItems[0]['product_id'] === 10);
+    // List mode (no product_id, ?ai=0)
+    $listPlan = httpReq('GET', "{$baseUrl}/inventory/expiry_plan.php?ai=0", null, $ownerAToken);
+    $lpData = $listPlan['json']['data'] ?? [];
+    $lpItems = $lpData['items'] ?? [];
+    $lpExpired = $lpData['expired_items'] ?? [];
+    $lpOnTrack = $lpData['on_track_items'] ?? [];
+    $lp0 = $lpItems[0] ?? [];
+    $lpHasAllFields = isset(
+        $lp0['product_id'], $lp0['name'], $lp0['units'], $lp0['days_left'], $lp0['expiry_status'],
+        $lp0['at_risk_units'], $lp0['value_at_risk'], $lp0['chosen_plan'],
+        $lp0['today_discount_pct'], $lp0['today_price'], $lp0['rows'], $lp0['plans'],
+        $lp0['reason'], $lp0['tip'], $lp0['source']
+    ) && array_key_exists('pair_product_name', $lp0) && array_key_exists('margin_note', $lp0);
+    check('List mode (ai=0) returns urgent-first watch+urgent items, expired_items, and on_track_items',
+        $listPlan['code'] === 200
+        && count($lpItems) === 2
+        && (int)$lpItems[0]['product_id'] === 10
+        && (int)$lpItems[1]['product_id'] === 13
+        && $lpHasAllFields
+        && ($lpData['source'] ?? '') === 'rules'
+        && count($lpExpired) === 1 && ($lpExpired[0]['action'] ?? '') === 'Remove from shelf'
+        && count($lpOnTrack) === 1 && (int)$lpOnTrack[0]['product_id'] === 14,
+        $listPlan['body']
+    );
 
     // Single product mode
     $onePlan = httpReq('GET', "{$baseUrl}/inventory/expiry_plan.php?product_id=10", null, $ownerAToken);
@@ -335,6 +425,25 @@ try {
         && strpos($ansOffer, 'units may go unsold, about Rs') !== false
         && $pcValid,
         $chatOffer['body']
+    );
+
+    // Chat: "offer plan" (all products, no product name)
+    $t2 = microtime(true);
+    $chatAll = httpReq('POST', "{$baseUrl}/ai/chat.php", ['message' => 'offer plan'], $ownerAToken);
+    $msAll = round((microtime(true) - $t2) * 1000);
+    $ansAll = $chatAll['json']['data']['answer'] ?? '';
+    $sumList = $chatAll['json']['data']['plan_summary_list'] ?? [];
+    $expAll = $chatAll['json']['data']['expired_items'] ?? [];
+    check("HTTP ai/chat.php 'offer plan' (200, {$msAll}ms, no pipes, plan_summary_list + expired_items)",
+        $chatAll['code'] === 200
+        && strpos($ansAll, '|') === false
+        && strpos($ansAll, 'Amul Gold Milk') !== false
+        && strpos($ansAll, 'Watch Paneer') !== false
+        && strpos($ansAll, 'Remove from shelf, loss Rs') !== false
+        && count($sumList) === 2
+        && isset($sumList[0]['product_id'], $sumList[0]['chosen_plan'], $sumList[0]['today_discount_pct'], $sumList[0]['today_price'], $sumList[0]['days_left'])
+        && count($expAll) === 1,
+        $chatAll['body']
     );
 
     echo "\nSUMMARY: {$passed} passed, {$failed} failed.\n";

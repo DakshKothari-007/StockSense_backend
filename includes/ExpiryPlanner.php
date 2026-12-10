@@ -103,6 +103,92 @@ class ExpiryPlanner {
         return self::buildForProductArray($product, $velocity, $pairs, $todayDt);
     }
 
+    public static function buildShopPlan(
+        PDO $pdo,
+        int $shopId,
+        ?DateTimeImmutable $today = null
+    ): array {
+        $todayDt = $today ?? ExpiryHelper::todayInKolkata();
+        $watchEndStr = $todayDt->modify('+' . ExpiryHelper::EXPIRY_WATCH_DAYS . ' days')->format('Y-m-d');
+
+        $stmt = $pdo->prepare("
+            SELECT id, shop_owner_id, name, sku, category, price, cost_price, units, min_stock_threshold, mfg_date, expiry_date, status, icon_key
+            FROM products
+            WHERE shop_owner_id = ?
+              AND expiry_date IS NOT NULL
+              AND expiry_date <= ?
+              AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%'))
+            ORDER BY expiry_date ASC, id ASC
+        ");
+        $stmt->execute([$shopId, $watchEndStr]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $offerPlans = [];
+        $expiredItems = [];
+        $onTrackItems = [];
+
+        foreach ($rows as $row) {
+            $pid = (int)$row['id'];
+            $velocity = self::getProductVelocity($pdo, $shopId, $pid);
+            $expMeta = ExpiryHelper::compute($row['mfg_date'] ?? null, $row['expiry_date'] ?? null, $todayDt);
+
+            if ($expMeta['expiry_status'] === 'expired') {
+                $planData = self::buildForProductArray($row, $velocity, [], $todayDt);
+                $expiredItems[] = [
+                    'product_id' => $pid,
+                    'name' => (string)$planData['facts']['name'],
+                    'units' => (int)$planData['facts']['units'],
+                    'days_left' => (int)$planData['facts']['days_to_expiry'],
+                    'expiry_status' => 'expired',
+                    'loss_at_cost' => round((float)$planData['loss'], 2),
+                    'action' => 'Remove from shelf',
+                ];
+                continue;
+            }
+
+            if ((int)$row['units'] <= 0) {
+                continue;
+            }
+
+            $pairs = self::getTopPairCandidates($pdo, $shopId, $pid, $todayDt);
+            $planData = self::buildForProductArray($row, $velocity, $pairs, $todayDt);
+
+            if ($planData['status'] === 'on_track') {
+                $onTrackItems[] = [
+                    'product_id' => $pid,
+                    'name' => (string)$planData['facts']['name'],
+                    'days_left' => (int)$planData['facts']['days_to_expiry'],
+                    'note' => 'no plan',
+                ];
+                continue;
+            }
+
+            $offerPlans[] = $planData;
+        }
+
+        // Sort offer plans: urgent first, then value_at_risk desc, then days_left asc
+        usort($offerPlans, function (array $a, array $b): int {
+            $aUrg = (($a['facts']['expiry_status'] ?? '') === 'urgent') ? 0 : 1;
+            $bUrg = (($b['facts']['expiry_status'] ?? '') === 'urgent') ? 0 : 1;
+            if ($aUrg !== $bUrg) {
+                return $aUrg <=> $bUrg;
+            }
+            $cmp = ($b['value_at_risk'] <=> $a['value_at_risk']);
+            if ($cmp !== 0) {
+                return $cmp;
+            }
+            return ($a['facts']['days_to_expiry'] ?? 9999) <=> ($b['facts']['days_to_expiry'] ?? 9999);
+        });
+
+        usort($expiredItems, fn(array $a, array $b): int => ($b['loss_at_cost'] <=> $a['loss_at_cost']) ?: ($a['days_left'] <=> $b['days_left']));
+
+        return [
+            'offer_plans' => $offerPlans,
+            'expired_items' => $expiredItems,
+            'on_track_items' => $onTrackItems,
+        ];
+    }
+
     public static function buildForProductArray(
         array $product,
         float $avgDailySales,

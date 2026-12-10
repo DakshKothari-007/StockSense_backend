@@ -1368,7 +1368,7 @@ class IntentEngine {
             preg_match('/\b(discount|offer)\s+plan\b/i', $lower)) {
             if (preg_match('/\b(plan|offer|discount|clearance|clear|how\s+(?:do\s+i|to)\s+sell)\b|(ऑफर|छूट|योजना|தள்ளுபடி|திட்டம்)/iu', $lower)) {
                 $candidates['expiry_plan'] = 0.99;
-                if (preg_match('/(?:sell|for)\s+([a-z0-9\s\.\-]{2,40}?)(?:\s+before\s+it\s+expires?|\s+before\s+expiry|$|\?)/i', $rawMessage, $mProd)) {
+                if (preg_match('/(?:sell|for)\s+([a-z0-9\s\.\-]{2,40}?)(?:\s+before\s+it\s+expires?|\s+before\s+expiry|$|\?)/i', $cleaned, $mProd)) {
                     $candName = trim($mProd[1]);
                     if (!preg_match('/^(expiring\s+(?:products?|items?)|products?|items?)$/i', $candName)) {
                         $params['product_name'] = $candName;
