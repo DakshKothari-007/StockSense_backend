@@ -2,6 +2,8 @@
 
 require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../settings/settings_helper.php";
+require_once __DIR__ . "/../includes/ExpiryHelper.php";
+require_once __DIR__ . "/../includes/PushNotifier.php";
 
 date_default_timezone_set('Asia/Kolkata');
 
@@ -37,6 +39,86 @@ function get_shop_notifications(PDO $pdo, int $shopOwnerId, array $options = [])
     $activeLowStockKeys = [];
     $activeSlowMovingKeys = [];
     $currentDate = date('Y-m-d');
+
+    // -------------------------------------------------------------
+    // 00. AGGREGATED EXPIRY NOTIFICATIONS (once per day per shop)
+    // -------------------------------------------------------------
+    try {
+        $todayDt = ExpiryHelper::todayInKolkata();
+        $expToday = $todayDt->format('Y-m-d');
+        $expUrgentEnd = $todayDt->modify('+' . ExpiryHelper::EXPIRY_URGENT_DAYS . ' days')->format('Y-m-d');
+        $expWatchEnd = $todayDt->modify('+' . ExpiryHelper::EXPIRY_WATCH_DAYS . ' days')->format('Y-m-d');
+
+        $stmtExp = $pdo->prepare("
+            SELECT
+                COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date < ? THEN 1 ELSE 0 END), 0) AS expired_count,
+                COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date >= ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS urgent_count,
+                COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date > ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS watch_count
+            FROM products
+            WHERE shop_owner_id = ?
+              AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%'))
+        ");
+        $stmtExp->execute([$expToday, $expToday, $expUrgentEnd, $expUrgentEnd, $expWatchEnd, $shopOwnerId]);
+        $expAgg = $stmtExp->fetch(PDO::FETCH_ASSOC);
+
+        $expiredCount = (int)($expAgg['expired_count'] ?? 0);
+        $urgentCount = (int)($expAgg['urgent_count'] ?? 0);
+        $watchCount = (int)($expAgg['watch_count'] ?? 0);
+
+        if ($expiredCount > 0) {
+            $notifications[] = [
+                'key' => "expiry:expired:{$currentDate}",
+                'type' => 'expiry',
+                'title' => 'Expired products',
+                'body' => ($expiredCount === 1 ? '1 product has expired' : "{$expiredCount} products have expired"),
+                'numbers_used' => ['count' => $expiredCount, 'bucket' => 'expired'],
+                'created_for_date' => $currentDate,
+                'product_id' => null,
+                'product_name' => null,
+                'category' => null,
+                'icon_key' => null,
+                'priority' => 0,
+            ];
+        }
+
+        if ($urgentCount > 0) {
+            $notifications[] = [
+                'key' => "expiry:urgent:{$currentDate}",
+                'type' => 'expiry',
+                'title' => 'Products expiring soon',
+                'body' => ($urgentCount === 1 ? '1 product expires within 10 days, act now' : "{$urgentCount} products expire within 10 days, act now"),
+                'numbers_used' => ['count' => $urgentCount, 'bucket' => 'urgent'],
+                'created_for_date' => $currentDate,
+                'product_id' => null,
+                'product_name' => null,
+                'category' => null,
+                'icon_key' => null,
+                'priority' => 0,
+            ];
+        }
+
+        if ($watchCount > 0) {
+            $notifications[] = [
+                'key' => "expiry:watch:{$currentDate}",
+                'type' => 'expiry',
+                'title' => 'Upcoming product expiry',
+                'body' => ($watchCount === 1 ? '1 product expires within 30 days' : "{$watchCount} products expire within 30 days"),
+                'numbers_used' => ['count' => $watchCount, 'bucket' => 'watch'],
+                'created_for_date' => $currentDate,
+                'product_id' => null,
+                'product_name' => null,
+                'category' => null,
+                'icon_key' => null,
+                'priority' => 1,
+            ];
+        }
+
+        if ($urgentCount > 0 || $expiredCount > 0) {
+            PushNotifier::triggerExpiryAlerts($pdo, $shopOwnerId, $urgentCount, $expiredCount, $currentDate);
+        }
+    } catch (Throwable $e) {
+        // Ignore if mfg_date/expiry_date columns are not migrated yet
+    }
 
     // -------------------------------------------------------------
     // 0. STAFF RESTOCK REQUESTS (newest first, type = low_stock)

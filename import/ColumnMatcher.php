@@ -51,6 +51,14 @@ class ColumnMatcher {
             'minimum stock', 'min stock', 'reorder level', 'threshold', 'min level',
             'rop', 'safety stock', 'alert qty', 'low stock threshold', 'min qty',
             'reorder point', 'min threshold', 'alert level', 'warning level'
+        ],
+        'mfg_date' => [
+            'manufacturing date', 'mfg date', 'mfg', 'manufactured on', 'packed on',
+            'mfgdate', 'manufacture date'
+        ],
+        'expiry_date' => [
+            'expiry date', 'expiry', 'exp date', 'exp', 'best before', 'use by',
+            'expirydate', 'expiration date'
         ]
     ];
 
@@ -285,7 +293,9 @@ class ColumnMatcher {
             'cost_price' => null,
             'price' => null,
             'category' => null,
-            'minimum_stock' => null
+            'minimum_stock' => null,
+            'mfg_date' => null,
+            'expiry_date' => null
         ];
         $confidences = [
             'name' => 0.0,
@@ -294,7 +304,9 @@ class ColumnMatcher {
             'cost_price' => 0.0,
             'price' => 0.0,
             'category' => 0.0,
-            'minimum_stock' => 0.0
+            'minimum_stock' => 0.0,
+            'mfg_date' => 0.0,
+            'expiry_date' => 0.0
         ];
 
         // Step 2: Scoring each column against field synonyms
@@ -329,7 +341,7 @@ class ColumnMatcher {
         }
 
         // Step 3: Resolve competitions in prioritized field order
-        $fieldOrder = ['name', 'units', 'price', 'cost_price', 'sku', 'category', 'minimum_stock'];
+        $fieldOrder = ['name', 'units', 'price', 'cost_price', 'sku', 'category', 'minimum_stock', 'mfg_date', 'expiry_date'];
         $usedCols = [];
 
         foreach ($fieldOrder as $field) {

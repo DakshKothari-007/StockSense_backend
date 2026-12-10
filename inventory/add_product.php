@@ -24,6 +24,7 @@ require_once __DIR__ . "/auth_helper.php";
 require_once __DIR__ . "/../import/ColumnMatcher.php";
 require_once __DIR__ . "/../includes/IconClassifier.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
+require_once __DIR__ . "/../includes/ExpiryHelper.php";
 $owner = authenticateShopOwner($pdo);
 requireOwner($owner);
 $shopOwnerId = (int)$owner["id"];
@@ -91,6 +92,26 @@ if ($units < 0) {
     exit;
 }
 
+$dateValidation = ExpiryHelper::validateDates(
+    $data["mfg_date"] ?? null,
+    $data["expiry_date"] ?? null,
+    null,
+    null,
+    array_key_exists("mfg_date", $data),
+    array_key_exists("expiry_date", $data)
+);
+if (!$dateValidation["ok"]) {
+    http_response_code(422);
+    echo json_encode([
+        "status" => false,
+        "message" => $dateValidation["error"],
+        "data" => (object)[]
+    ]);
+    exit;
+}
+$mfgDate = $dateValidation["mfg_date"];
+$expiryDate = $dateValidation["expiry_date"];
+
 // Auto set status if not provided
 if (empty($status)) {
     $status = StockStatusHelper::computeStatus($units, $minStockThreshold, null);
@@ -148,8 +169,8 @@ try {
 
     // 3. Insert product
     $insertSql = "INSERT INTO products 
-        (shop_owner_id, name, sku, category, description, price, cost_price, units, min_stock_threshold, status, icon_type, icon_key, icon_is_manual)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        (shop_owner_id, name, sku, category, description, price, cost_price, units, min_stock_threshold, mfg_date, expiry_date, status, icon_type, icon_key, icon_is_manual)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
     $stmt = $pdo->prepare($insertSql);
     $stmt->execute([
         $shopOwnerId,
@@ -161,6 +182,8 @@ try {
         $costPrice,
         $units,
         $minStockThreshold,
+        $mfgDate,
+        $expiryDate,
         $status ?: null,
         $iconType,
         $finalIconKey,
@@ -168,12 +191,13 @@ try {
     ]);
 
     $newId = (int)$pdo->lastInsertId();
+    $expiryMeta = ExpiryHelper::compute($mfgDate, $expiryDate);
 
     http_response_code(201);
     echo json_encode([
         "status" => true,
         "message" => "Product added to inventory successfully.",
-        "data" => [
+        "data" => array_merge([
             "id" => (string)$newId,
             "name" => $name,
             "sku" => $finalSku,
@@ -188,7 +212,7 @@ try {
             "status" => $status,
             "iconType" => $iconType,
             "icon_key" => $finalIconKey
-        ]
+        ], $expiryMeta)
     ]);
 
 } catch (PDOException $e) {

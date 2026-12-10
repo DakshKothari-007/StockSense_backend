@@ -22,6 +22,7 @@ if ($_SERVER["REQUEST_METHOD"] !== "GET") {
 
 require_once __DIR__ . "/auth_helper.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
+require_once __DIR__ . "/../includes/ExpiryHelper.php";
 $owner = authenticateShopOwner($pdo);
 $shopOwnerId = (int)$owner["id"];
 
@@ -42,7 +43,7 @@ try {
     $product = null;
     if ($productId > 0) {
         $stmt = $pdo->prepare("
-            SELECT id, shop_owner_id, name, sku, category, description, price, cost_price, units, min_stock_threshold, status, icon_type, icon_key, created_at, updated_at
+            SELECT id, shop_owner_id, name, sku, category, description, price, cost_price, units, min_stock_threshold, mfg_date, expiry_date, status, icon_type, icon_key, created_at, updated_at
             FROM products
             WHERE id = ? AND shop_owner_id = ?
             LIMIT 1
@@ -53,7 +54,7 @@ try {
 
     if (empty($product) && $sku !== "") {
         $stmt = $pdo->prepare("
-            SELECT id, shop_owner_id, name, sku, category, description, price, cost_price, units, min_stock_threshold, status, icon_type, icon_key, created_at, updated_at
+            SELECT id, shop_owner_id, name, sku, category, description, price, cost_price, units, min_stock_threshold, mfg_date, expiry_date, status, icon_type, icon_key, created_at, updated_at
             FROM products
             WHERE sku = ? AND shop_owner_id = ?
             LIMIT 1
@@ -145,8 +146,9 @@ try {
 
     $status = StockStatusHelper::computeStatus($units, $threshold, $product["status"] ?? null);
     $statusColorHex = StockStatusHelper::statusColorHex($status);
+    $expiryMeta = ExpiryHelper::compute($product["mfg_date"] ?? null, $product["expiry_date"] ?? null);
 
-    $productData = [
+    $productData = array_merge([
         "id" => (string)$product["id"],
         "name" => $product["name"],
         "sku" => $product["sku"],
@@ -173,7 +175,7 @@ try {
         "estimatedCost" => "₹" . number_format($estimatedCost),
         "created_at" => $product["created_at"],
         "updated_at" => $product["updated_at"]
-    ];
+    ], $expiryMeta);
 
     if (isStaffAuth($owner)) {
         unset($productData["cost_price"], $productData["raw_cost_price"], $productData["estimatedCost"]);

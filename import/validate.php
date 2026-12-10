@@ -15,6 +15,7 @@ require_once __DIR__ . "/../inventory/auth_helper.php";
 require_once __DIR__ . "/SpreadsheetReader.php";
 require_once __DIR__ . "/ColumnMatcher.php";
 require_once __DIR__ . "/../settings/settings_helper.php";
+require_once __DIR__ . "/../includes/ExpiryHelper.php";
 
 $owner = authenticateShopOwner($pdo);
 requireOwner($owner);
@@ -106,6 +107,8 @@ $colCostIdx = ColumnMatcher::resolveColumnIndex('cost_price', $userMapping['cost
 $colPriceIdx = ColumnMatcher::resolveColumnIndex('price', $userMapping['price'] ?? null, $headerRow, !$hasUserMapping);
 $colCategoryIdx = ColumnMatcher::resolveColumnIndex('category', $userMapping['category'] ?? null, $headerRow, !$hasUserMapping);
 $colMinStockIdx = ColumnMatcher::resolveColumnIndex('minimum_stock', $userMapping['minimum_stock'] ?? null, $headerRow, !$hasUserMapping);
+$colMfgIdx = ColumnMatcher::resolveColumnIndex('mfg_date', $userMapping['mfg_date'] ?? null, $headerRow, !$hasUserMapping);
+$colExpiryIdx = ColumnMatcher::resolveColumnIndex('expiry_date', $userMapping['expiry_date'] ?? null, $headerRow, !$hasUserMapping);
 
 // Check required mappings: only name and units are strictly required
 $missingRequired = [];
@@ -146,7 +149,7 @@ if (!empty($input['corrections']) && is_array($input['corrections'])) {
 $shopSettings = get_shop_settings($pdo, $ownerId);
 $shopImportMode = strtoupper(trim($input['import_mode'] ?? ($shopSettings['import_mode'] ?? 'ADD')));
 
-$skuStmt = $pdo->prepare("SELECT sku, name, units, cost_price, price FROM products WHERE shop_owner_id = ?");
+$skuStmt = $pdo->prepare("SELECT sku, name, units, cost_price, price, mfg_date, expiry_date FROM products WHERE shop_owner_id = ?");
 $skuStmt->execute([$ownerId]);
 $existingProductsMap = [];
 $existingProductsByNameMap = [];
@@ -395,6 +398,43 @@ foreach ($rows as $index => $row) {
             "suggested_correction" => 0,
             "suggested_label" => "₹0"
         ];
+    }
+
+    // 5. Validate optional Manufacturing Date & Expiry Date
+    $rawMfg = ($colMfgIdx !== null && isset($row[$colMfgIdx])) ? trim((string)$row[$colMfgIdx]) : '';
+    if (isset($correctionsMap[$rowNumber]['mfg_date'])) {
+        $rawMfg = trim((string)$correctionsMap[$rowNumber]['mfg_date']);
+    }
+    $rawExpiry = ($colExpiryIdx !== null && isset($row[$colExpiryIdx])) ? trim((string)$row[$colExpiryIdx]) : '';
+    if (isset($correctionsMap[$rowNumber]['expiry_date'])) {
+        $rawExpiry = trim((string)$correctionsMap[$rowNumber]['expiry_date']);
+    }
+    if ($rawMfg !== '' || $rawExpiry !== '') {
+        $dateVal = ExpiryHelper::validateDates(
+            $rawMfg,
+            $rawExpiry,
+            $existingProduct['mfg_date'] ?? null,
+            $existingProduct['expiry_date'] ?? null,
+            $rawMfg !== '',
+            $rawExpiry !== ''
+        );
+        if (!$dateVal['ok']) {
+            $errField = (stripos($dateVal['error'] ?? '', 'manufacturing date cannot') !== false || stripos($dateVal['error'] ?? '', 'invalid manufacturing') !== false)
+                ? 'mfg_date'
+                : 'expiry_date';
+            $rowErrors[] = [
+                "row_number" => $rowNumber,
+                "field" => $errField,
+                "error_type" => "DATE_ERROR",
+                "error_badge" => "ROW {$rowNumber} · INVALID DATE",
+                "product_name" => $rawName,
+                "sku" => $rawSku,
+                "imported_value" => ($errField === 'mfg_date' ? $rawMfg : $rawExpiry),
+                "reason" => $dateVal['error'],
+                "suggested_correction" => null,
+                "suggested_label" => null
+            ];
+        }
     }
 
     if (!empty($rowErrors)) {

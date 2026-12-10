@@ -23,6 +23,7 @@ if ($_SERVER["REQUEST_METHOD"] !== "POST") {
 require_once __DIR__ . "/auth_helper.php";
 require_once __DIR__ . "/../includes/IconClassifier.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
+require_once __DIR__ . "/../includes/ExpiryHelper.php";
 $owner = authenticateShopOwner($pdo);
 requireOwner($owner);
 $shopOwnerId = (int)$owner["id"];
@@ -54,10 +55,10 @@ if ($productId <= 0 && $lookupSku === "") {
 try {
     // 1. Verify existence and ownership
     if ($productId > 0) {
-        $checkStmt = $pdo->prepare("SELECT id, sku, name, category, units, min_stock_threshold, status, icon_key, icon_is_manual FROM products WHERE id = ? AND shop_owner_id = ? LIMIT 1");
+        $checkStmt = $pdo->prepare("SELECT id, sku, name, category, units, min_stock_threshold, mfg_date, expiry_date, status, icon_key, icon_is_manual FROM products WHERE id = ? AND shop_owner_id = ? LIMIT 1");
         $checkStmt->execute([$productId, $shopOwnerId]);
     } else {
-        $checkStmt = $pdo->prepare("SELECT id, sku, name, category, units, min_stock_threshold, status, icon_key, icon_is_manual FROM products WHERE sku = ? AND shop_owner_id = ? LIMIT 1");
+        $checkStmt = $pdo->prepare("SELECT id, sku, name, category, units, min_stock_threshold, mfg_date, expiry_date, status, icon_key, icon_is_manual FROM products WHERE sku = ? AND shop_owner_id = ? LIMIT 1");
         $checkStmt->execute([$lookupSku, $shopOwnerId]);
     }
 
@@ -205,6 +206,36 @@ try {
         $params[] = 0;
     }
 
+    $hasMfgDate = array_key_exists("mfg_date", $data);
+    $hasExpiryDate = array_key_exists("expiry_date", $data);
+    if ($hasMfgDate || $hasExpiryDate) {
+        $dateValidation = ExpiryHelper::validateDates(
+            $data["mfg_date"] ?? null,
+            $data["expiry_date"] ?? null,
+            $existing["mfg_date"] ?? null,
+            $existing["expiry_date"] ?? null,
+            $hasMfgDate,
+            $hasExpiryDate
+        );
+        if (!$dateValidation["ok"]) {
+            http_response_code(422);
+            echo json_encode([
+                "status" => false,
+                "message" => $dateValidation["error"],
+                "data" => (object)[]
+            ]);
+            exit;
+        }
+        if ($hasMfgDate) {
+            $fields[] = "mfg_date = ?";
+            $params[] = $dateValidation["mfg_date"];
+        }
+        if ($hasExpiryDate) {
+            $fields[] = "expiry_date = ?";
+            $params[] = $dateValidation["expiry_date"];
+        }
+    }
+
     if (empty($fields)) {
         http_response_code(422);
         echo json_encode([
@@ -223,16 +254,17 @@ try {
     $stmt->execute($params);
 
     // Fetch updated record
-    $fetchStmt = $pdo->prepare("SELECT id, name, sku, category, description, price, cost_price, units, min_stock_threshold, status, icon_type, icon_key, updated_at FROM products WHERE id = ?");
+    $fetchStmt = $pdo->prepare("SELECT id, name, sku, category, description, price, cost_price, units, min_stock_threshold, mfg_date, expiry_date, status, icon_type, icon_key, updated_at FROM products WHERE id = ?");
     $fetchStmt->execute([$targetId]);
     $updated = $fetchStmt->fetch(PDO::FETCH_ASSOC);
+    $expiryMeta = ExpiryHelper::compute($updated["mfg_date"] ?? null, $updated["expiry_date"] ?? null);
 
     http_response_code(200);
     echo json_encode([
         "status" => true,
         "message" => "Product updated successfully.",
         "data" => [
-            "product" => [
+            "product" => array_merge([
                 "id" => (string)$updated["id"],
                 "name" => $updated["name"],
                 "sku" => $updated["sku"],
@@ -249,7 +281,7 @@ try {
                 "iconType" => (int)$updated["icon_type"],
                 "icon_key" => $updated["icon_key"],
                 "updated_at" => $updated["updated_at"]
-            ]
+            ], $expiryMeta)
         ]
     ]);
 

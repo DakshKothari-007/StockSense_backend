@@ -1,0 +1,6 @@
+Product Name,SKU,Units,Price,Manufacturing Date,Expiry Date
+Imp YMD,IMP-1,5,20,2026-12-05,2027-01-19
+Imp Slash,IMP-2,5,20,2026-12-05,24/01/2027
+Imp Dash,IMP-3,5,20,2026-12-05,29-01-2027
+Imp Month,IMP-4,5,20,2026-12-05,03-Feb-2027
+Imp Serial,IMP-5,5,20,46000,46750

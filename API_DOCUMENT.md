@@ -2154,6 +2154,23 @@ Returns the authenticated caller's session identity (`role`: `"owner"` or `"staf
 - **`POST/PATCH staff/update.php`**: Updates a staff member's `name`, `status` (`active`/`disabled`), or resets `pin` (6 digits). Disabling a staff member immediately revokes all their active tokens.
 - **`POST staff/delete.php`**: Deletes a staff account belonging to the authenticated owner (`staff_id`). Returns `404` if not found or belongs to another shop. Cascades to `tokens` and `staff_stock_requests`, while setting `sales.created_by_staff_id` and `purchase_orders.received_by_staff_id` to `NULL` so bill/order history is preserved (`billed_by` falls back to `"Owner"`). Returns `deleted_staff_id`.
 
+---
+
+## Manufacturing & Expiry Dates (`mfg_date`, `expiry_date`)
+
+### Product Fields & Read-Time Computation (`Asia/Kolkata`)
+- **Stored columns (`products`)**: `mfg_date` (`DATE NULL`), `expiry_date` (`DATE NULL`), indexed by `(shop_owner_id, expiry_date)`.
+- **Validation (`422`)**: Invalid calendar date, `mfg_date` in the future, or `expiry_date < mfg_date`. Both fields are optional (`""` / `null` clears to `NULL`). Past `expiry_date` is allowed.
+- **Computed read-time fields** (`add_product.php`, `update_product.php`, `get_products.php`, `get_product_detail.php`, `reorder/orders.php`, `reorder/receive.php`):
+  - `days_to_expiry`: signed days from today (`Asia/Kolkata`), negative if expired, `null` if no `expiry_date`.
+  - `expiry_status`: `none` | `ok` (`> 30` days) | `watch` (`11..30` days) | `urgent` (`0..10` days) | `expired` (`< 0` days). Constants: `EXPIRY_WATCH_DAYS = 30`, `EXPIRY_URGENT_DAYS = 10`.
+  - `shelf_life_used_pct`: `0..100` percentage when both `mfg_date` and `expiry_date` exist, else `null`.
+- **Filtering (`GET inventory/get_products.php`)**: `expiry=watch|urgent|expired|at_risk` (`at_risk` returns expired + urgent + watch) sorts by `expiry_date ASC` with `NULL`s last.
+- **Import (`import/validate.php`, `import/execute.php`)**: Optional `Manufacturing Date` (`Mfg Date`, `MFG`, `Manufactured On`, `Packed On`) and `Expiry Date` (`Expiry`, `Exp Date`, `EXP`, `Best Before`, `Use By`). Supports `YYYY-MM-DD`, `DD/MM/YYYY`, `DD-MM-YYYY`, `DD-MMM-YYYY`, and Excel serial dates. Blank cells do not erase existing dates.
+- **Purchase Order Receipt (`POST reorder/receive.php`)**: Optional `items: [{product_id, mfg_date?, expiry_date?}]` updates product dates on receipt (allowed for both owner and staff).
+- **Dashboard (`GET dashboard/summary.php`)**: `data.inventory` includes `watch_count`, `urgent_count`, `expired_count`.
+- **Notifications (`type: "expiry"`)**: Aggregated once per day per shop (`"N products expire within 30 days"`, `"N products expire within 10 days, act now"`, `"N products have expired"`). Push notifications are sent once per day via `PushNotifier` / `push_log` dedupe for `urgent` and `expired` only.
+
 ### Staff Access Rules & Data Hiding
 - **Allowed for `role = "staff"`**:
   - `auth/staff_login.php`, `auth/logout.php`, `auth/me.php`

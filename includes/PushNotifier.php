@@ -107,6 +107,11 @@ class PushNotifier {
                 }
             }
 
+            // expiry push (urgent and expired alerts)
+            elseif ($type === 'expiry') {
+                // Allowed once per day per shop per bucket via push_log dedupe
+            }
+
             else {
                 return [
                     'sent' => false,
@@ -200,6 +205,54 @@ class PushNotifier {
         ];
 
         return self::send($pdo, $shopId, 'low_stock', $title, $body, $data, $dedupeKey);
+    }
+
+    /**
+     * Trigger daily expiry push notifications for urgent (0..10d) and expired (< 0d) buckets only.
+     * Watch (11..30d) is in-app only and never triggers a push.
+     * Dedupe keys: expiry:urgent:<YYYY-MM-DD> and expiry:expired:<YYYY-MM-DD>.
+     */
+    public static function triggerExpiryAlerts(
+        PDO $pdo,
+        int $shopId,
+        int $urgentCount,
+        int $expiredCount,
+        ?string $dateStr = null
+    ): array {
+        $today = $dateStr ?: date('Y-m-d');
+        $results = [];
+
+        if ($expiredCount > 0) {
+            $body = ($expiredCount === 1)
+                ? '1 product has expired'
+                : "{$expiredCount} products have expired";
+            $results['expired'] = self::send(
+                $pdo,
+                $shopId,
+                'expiry',
+                'Expired Products Alert',
+                $body,
+                ['type' => 'expiry', 'bucket' => 'expired', 'count' => (string)$expiredCount],
+                "expiry:expired:{$today}"
+            );
+        }
+
+        if ($urgentCount > 0) {
+            $body = ($urgentCount === 1)
+                ? '1 product expires within 10 days, act now'
+                : "{$urgentCount} products expire within 10 days, act now";
+            $results['urgent'] = self::send(
+                $pdo,
+                $shopId,
+                'expiry',
+                'Products Expiring Soon',
+                $body,
+                ['type' => 'expiry', 'bucket' => 'urgent', 'count' => (string)$urgentCount],
+                "expiry:urgent:{$today}"
+            );
+        }
+
+        return $results;
     }
 
     /**

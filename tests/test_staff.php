@@ -85,6 +85,10 @@ try {
     if ($migExit !== 0) {
         throw new RuntimeException("Migration 13 failed on test DB: " . implode("\n", $migOut));
     }
+    exec("set STOCKSENSE_DB_NAME={$testDb}&& \"{$phpBin}\" \"{$backendDir}/migrations/14_add_product_expiry_dates.php\" 2>&1", $migOut, $migExit);
+    if ($migExit !== 0) {
+        throw new RuntimeException("Migration 14 failed on test DB: " . implode("\n", $migOut));
+    }
 
     // 2. Start isolated PHP built-in server pointing to STOCKSENSE_DB_NAME=$testDb
     $cmd = "set STOCKSENSE_DB_NAME={$testDb}&& \"{$phpBin}\" -S 127.0.0.1:{$port} -t \"{$backendDir}\"";

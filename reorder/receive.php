@@ -25,6 +25,7 @@ date_default_timezone_set('Asia/Kolkata');
 require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../inventory/auth_helper.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
+require_once __DIR__ . "/../includes/ExpiryHelper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
@@ -113,7 +114,7 @@ try {
 
     // 3. Add stock only after order status update succeeds, in the same transaction (Rule 4)
     $itemsStmt = $pdo->prepare("
-        SELECT poi.product_id, poi.quantity, p.name, p.sku, p.units
+        SELECT poi.product_id, poi.quantity, p.name, p.sku, p.units, p.mfg_date, p.expiry_date
         FROM purchase_order_items poi
         INNER JOIN products p ON poi.product_id = p.id
         WHERE poi.purchase_order_id = ? AND p.shop_owner_id = ?
@@ -121,9 +122,25 @@ try {
     $itemsStmt->execute([$orderId, $shopOwnerId]);
     $items = $itemsStmt->fetchAll(PDO::FETCH_ASSOC);
 
+    $itemDatesByProduct = [];
+    if (!empty($data["items"]) && is_array($data["items"])) {
+        foreach ($data["items"] as $reqItem) {
+            if (!is_array($reqItem)) continue;
+            $reqPid = (int)($reqItem["product_id"] ?? 0);
+            if ($reqPid > 0) {
+                $itemDatesByProduct[$reqPid] = $reqItem;
+            }
+        }
+    }
+
     $updateStockStmt = $pdo->prepare("
         UPDATE products 
         SET units = units + ? 
+        WHERE id = ? AND shop_owner_id = ?
+    ");
+    $updateDatesStmt = $pdo->prepare("
+        UPDATE products
+        SET mfg_date = ?, expiry_date = ?
         WHERE id = ? AND shop_owner_id = ?
     ");
 
@@ -135,17 +152,49 @@ try {
         $prevUnits = (int)$it["units"];
         $newUnits = $prevUnits + $qty;
 
+        $effMfg = $it["mfg_date"] ?? null;
+        $effExp = $it["expiry_date"] ?? null;
+        $override = $itemDatesByProduct[$pid] ?? null;
+        if ($override !== null) {
+            $hasMfg = array_key_exists("mfg_date", $override);
+            $hasExp = array_key_exists("expiry_date", $override);
+            if ($hasMfg || $hasExp) {
+                $v = ExpiryHelper::validateDates(
+                    $override["mfg_date"] ?? null,
+                    $override["expiry_date"] ?? null,
+                    $effMfg,
+                    $effExp,
+                    $hasMfg,
+                    $hasExp
+                );
+                if (!$v["ok"]) {
+                    $pdo->rollBack();
+                    http_response_code(422);
+                    echo json_encode([
+                        "status" => false,
+                        "message" => $v["error"],
+                        "data" => (object)[]
+                    ]);
+                    exit;
+                }
+                $effMfg = $v["mfg_date"];
+                $effExp = $v["expiry_date"];
+                $updateDatesStmt->execute([$effMfg, $effExp, $pid, $shopOwnerId]);
+            }
+        }
+
         $updateStockStmt->execute([$qty, $pid, $shopOwnerId]);
         $receivedProductIds[] = $pid;
 
-        $updatedStockList[] = [
+        $expiryMeta = ExpiryHelper::compute($effMfg, $effExp);
+        $updatedStockList[] = array_merge([
             "product_id" => $pid,
             "product_name" => $it["name"],
             "sku" => $it["sku"],
             "received_units" => $qty,
             "previous_stock" => $prevUnits,
             "new_stock" => $newUnits
-        ];
+        ], $expiryMeta);
     }
 
     StockStatusHelper::syncProductStatuses($pdo, $receivedProductIds);

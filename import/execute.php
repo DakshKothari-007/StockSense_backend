@@ -35,6 +35,7 @@ require_once __DIR__ . "/ColumnMatcher.php";
 require_once __DIR__ . "/../settings/settings_helper.php";
 require_once __DIR__ . "/../includes/IconClassifier.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
+require_once __DIR__ . "/../includes/ExpiryHelper.php";
 
 $owner = authenticateShopOwner($pdo);
 requireOwner($owner);
@@ -210,6 +211,8 @@ $colCostIdx = ColumnMatcher::resolveColumnIndex('cost_price', $userMapping['cost
 $colPriceIdx = ColumnMatcher::resolveColumnIndex('price', $userMapping['price'] ?? null, $headerRow, !$hasUserMapping);
 $colCategoryIdx = ColumnMatcher::resolveColumnIndex('category', $userMapping['category'] ?? null, $headerRow, !$hasUserMapping);
 $colMinStockIdx = ColumnMatcher::resolveColumnIndex('minimum_stock', $userMapping['minimum_stock'] ?? null, $headerRow, !$hasUserMapping);
+$colMfgIdx = ColumnMatcher::resolveColumnIndex('mfg_date', $userMapping['mfg_date'] ?? null, $headerRow, !$hasUserMapping);
+$colExpiryIdx = ColumnMatcher::resolveColumnIndex('expiry_date', $userMapping['expiry_date'] ?? null, $headerRow, !$hasUserMapping);
 
 // Check required mappings: only name and units are strictly required
 $missingRequired = [];
@@ -254,7 +257,7 @@ $validRowsToInsert = [];
 $correctedRowsCount = count($correctionsMap);
 
 // Fetch existing products for shop to identify new vs existing products
-$skuStmt = $pdo->prepare("SELECT sku, name, units FROM products WHERE shop_owner_id = ?");
+$skuStmt = $pdo->prepare("SELECT sku, name, units, mfg_date, expiry_date FROM products WHERE shop_owner_id = ?");
 $skuStmt->execute([$ownerId]);
 $existingProductsMap = [];
 $existingProductsByNameMap = [];
@@ -386,6 +389,42 @@ foreach ($rows as $index => $row) {
     $minStockVal = is_numeric($rawMinStock) ? max(0, (int)$rawMinStock) : 10;
     $categoryVal = ($rawCategory !== '') ? $rawCategory : 'General';
 
+    $rawMfg = ($colMfgIdx !== null && isset($row[$colMfgIdx])) ? trim((string)$row[$colMfgIdx]) : '';
+    if (isset($correctionsMap[$rowNumber]['mfg_date'])) {
+        $rawMfg = trim((string)$correctionsMap[$rowNumber]['mfg_date']);
+    }
+    $rawExpiry = ($colExpiryIdx !== null && isset($row[$colExpiryIdx])) ? trim((string)$row[$colExpiryIdx]) : '';
+    if (isset($correctionsMap[$rowNumber]['expiry_date'])) {
+        $rawExpiry = trim((string)$correctionsMap[$rowNumber]['expiry_date']);
+    }
+    $parsedMfg = null;
+    $parsedExpiry = null;
+    if ($rawMfg !== '' || $rawExpiry !== '') {
+        $existingProd = $existingProductsMap[$skuUpper] ?? ($existingProductsByNameMap[$nameLower] ?? null);
+        $dateVal = ExpiryHelper::validateDates(
+            $rawMfg,
+            $rawExpiry,
+            $existingProd['mfg_date'] ?? null,
+            $existingProd['expiry_date'] ?? null,
+            $rawMfg !== '',
+            $rawExpiry !== ''
+        );
+        if (!$dateVal['ok']) {
+            $hasRowError = true;
+            $errField = (stripos($dateVal['error'] ?? '', 'manufacturing date cannot') !== false || stripos($dateVal['error'] ?? '', 'invalid manufacturing') !== false)
+                ? 'mfg_date'
+                : 'expiry_date';
+            $errors[] = [
+                'row_number' => $rowNumber,
+                'field' => $errField,
+                'reason' => $dateVal['error']
+            ];
+        } else {
+            if ($rawMfg !== '') $parsedMfg = $dateVal['mfg_date'];
+            if ($rawExpiry !== '') $parsedExpiry = $dateVal['expiry_date'];
+        }
+    }
+
     if ($hasRowError) {
         if ($skipInvalidRows) {
             $skippedRows[] = [
@@ -405,7 +444,9 @@ foreach ($rows as $index => $row) {
             'units' => $intUnits,
             'force_set_zero' => $forceSetZero,
             'cost_price' => $costVal,
-            'price' => $priceVal
+            'price' => $priceVal,
+            'mfg_date' => $parsedMfg,
+            'expiry_date' => $parsedExpiry
         ];
     }
 }
@@ -500,7 +541,7 @@ try {
         }
     }
 
-    $checkStmt = $pdo->prepare("SELECT id, name, category, units, cost_price, price, min_stock_threshold, icon_key, icon_is_manual FROM products WHERE shop_owner_id = ? AND sku = ? LIMIT 1 FOR UPDATE");
+    $checkStmt = $pdo->prepare("SELECT id, name, category, units, cost_price, price, min_stock_threshold, mfg_date, expiry_date, icon_key, icon_is_manual FROM products WHERE shop_owner_id = ? AND sku = ? LIMIT 1 FOR UPDATE");
     $updateStmtAdd = $pdo->prepare("
         UPDATE products
         SET units = units + :units,
@@ -509,6 +550,8 @@ try {
             name = :name,
             category = :category,
             min_stock_threshold = :min_stock_threshold,
+            mfg_date = :mfg_date,
+            expiry_date = :expiry_date,
             icon_key = :icon_key,
             updated_at = CURRENT_TIMESTAMP
         WHERE shop_owner_id = :shop_owner_id AND sku = :sku
@@ -521,13 +564,15 @@ try {
             name = :name,
             category = :category,
             min_stock_threshold = :min_stock_threshold,
+            mfg_date = :mfg_date,
+            expiry_date = :expiry_date,
             icon_key = :icon_key,
             updated_at = CURRENT_TIMESTAMP
         WHERE shop_owner_id = :shop_owner_id AND sku = :sku
     ");
     $insertStmt = $pdo->prepare("
-        INSERT INTO products (shop_owner_id, name, sku, category, description, price, cost_price, units, min_stock_threshold, status, icon_type, icon_key, icon_is_manual)
-        VALUES (:shop_owner_id, :name, :sku, :category, 'Imported product', :price, :cost_price, :units, :min_stock_threshold, NULL, 0, :icon_key, 0)
+        INSERT INTO products (shop_owner_id, name, sku, category, description, price, cost_price, units, min_stock_threshold, mfg_date, expiry_date, status, icon_type, icon_key, icon_is_manual)
+        VALUES (:shop_owner_id, :name, :sku, :category, 'Imported product', :price, :cost_price, :units, :min_stock_threshold, :mfg_date, :expiry_date, NULL, 0, :icon_key, 0)
     ");
 
     $outOfStockCreated = [];
@@ -543,6 +588,8 @@ try {
             $updateName = (!empty($item['name'])) ? $item['name'] : $existing['name'];
             $updateCategory = (!empty($item['category'])) ? $item['category'] : (!empty($existing['category']) ? $existing['category'] : 'General');
             $updateMinStock = ($colMinStockIdx !== null && $item['min_stock_threshold'] > 0) ? $item['min_stock_threshold'] : (int)($existing['min_stock_threshold'] ?? 10);
+            $updateMfg = ($item['mfg_date'] !== null) ? $item['mfg_date'] : ($existing['mfg_date'] ?? null);
+            $updateExpiry = ($item['expiry_date'] !== null) ? $item['expiry_date'] : ($existing['expiry_date'] ?? null);
 
             // Never overwrite owner's manual choice or existing icon
             $finalIconKey = $existing['icon_key'];
@@ -562,6 +609,8 @@ try {
                 ':name' => $updateName,
                 ':category' => $updateCategory,
                 ':min_stock_threshold' => $updateMinStock,
+                ':mfg_date' => $updateMfg,
+                ':expiry_date' => $updateExpiry,
                 ':icon_key' => $finalIconKey,
                 ':shop_owner_id' => $ownerId,
                 ':sku' => $item['sku']
@@ -579,6 +628,8 @@ try {
                 ':cost_price' => $item['cost_price'],
                 ':units' => $item['units'],
                 ':min_stock_threshold' => $item['min_stock_threshold'] ?? 10,
+                ':mfg_date' => $item['mfg_date'],
+                ':expiry_date' => $item['expiry_date'],
                 ':icon_key' => $finalIconKey
             ]);
             $productsAdded++;

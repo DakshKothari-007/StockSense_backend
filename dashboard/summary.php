@@ -27,6 +27,7 @@ require_once __DIR__ . "/../inventory/auth_helper.php";
 require_once __DIR__ . "/../settings/settings_helper.php";
 require_once __DIR__ . "/../insights/slow_moving_helper.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
+require_once __DIR__ . "/../includes/ExpiryHelper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
@@ -92,17 +93,27 @@ try {
             COUNT(*) AS total_active_products,
             COALESCE(SUM(units * price), 0) AS total_stock_value,
             COALESCE(SUM(CASE WHEN units > 0 AND min_stock_threshold > 0 AND units <= min_stock_threshold THEN 1 ELSE 0 END), 0) AS low_stock_count,
-            COALESCE(SUM(CASE WHEN units = 0 THEN 1 ELSE 0 END), 0) AS out_of_stock_count
+            COALESCE(SUM(CASE WHEN units = 0 THEN 1 ELSE 0 END), 0) AS out_of_stock_count,
+            COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date < ? THEN 1 ELSE 0 END), 0) AS expired_count,
+            COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date >= ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS urgent_count,
+            COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date > ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS watch_count
         FROM products
         WHERE shop_owner_id = ? AND {$activeProductCondition}
     ");
-    $aggStmt->execute([$ownerId]);
+    $todayDt = ExpiryHelper::todayInKolkata();
+    $expToday = $todayDt->format('Y-m-d');
+    $expUrgentEnd = $todayDt->modify('+' . ExpiryHelper::EXPIRY_URGENT_DAYS . ' days')->format('Y-m-d');
+    $expWatchEnd = $todayDt->modify('+' . ExpiryHelper::EXPIRY_WATCH_DAYS . ' days')->format('Y-m-d');
+    $aggStmt->execute([$expToday, $expToday, $expUrgentEnd, $expUrgentEnd, $expWatchEnd, $ownerId]);
     $agg = $aggStmt->fetch(PDO::FETCH_ASSOC);
 
     $totalActiveProducts = (int)$agg['total_active_products'];
     $totalStockValue = round((float)$agg['total_stock_value'], 2);
     $lowStockCount = (int)$agg['low_stock_count'];
     $outOfStockCount = (int)$agg['out_of_stock_count'];
+    $expiredCount = (int)$agg['expired_count'];
+    $urgentCount = (int)$agg['urgent_count'];
+    $watchCount = (int)$agg['watch_count'];
 
     // 4. Low Stock Items List (units > 0 AND units <= min_stock_threshold AND min_stock_threshold > 0)
     $lowStockStmt = $pdo->prepare("
@@ -438,7 +449,10 @@ try {
                 "total_stock_value" => $totalStockValue,
                 "low_stock_count" => $lowStockCount,
                 "out_of_stock_count" => $outOfStockCount,
-                "slow_moving_count" => $slowMovingCount
+                "slow_moving_count" => $slowMovingCount,
+                "watch_count" => $watchCount,
+                "urgent_count" => $urgentCount,
+                "expired_count" => $expiredCount
             ],
             "top_selling_products" => $topSellingProducts,
             "alerts" => [

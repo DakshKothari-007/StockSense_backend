@@ -24,6 +24,7 @@ date_default_timezone_set('Asia/Kolkata');
 
 require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../inventory/auth_helper.php";
+require_once __DIR__ . "/../includes/ExpiryHelper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
@@ -93,7 +94,9 @@ try {
                 p.sku,
                 p.units AS current_stock,
                 COALESCE(p.category, 'Uncategorised') AS category,
-                p.icon_key
+                p.icon_key,
+                p.mfg_date,
+                p.expiry_date
             FROM purchase_order_items poi
             LEFT JOIN products p ON poi.product_id = p.id
             WHERE poi.purchase_order_id IN ({$placeholders})
@@ -102,7 +105,8 @@ try {
         $itemsStmt->execute($orderIds);
         $isStaff = isStaffAuth($owner);
         while ($row = $itemsStmt->fetch(PDO::FETCH_ASSOC)) {
-            $item = [
+            $expiryMeta = ExpiryHelper::compute($row["mfg_date"] ?? null, $row["expiry_date"] ?? null);
+            $item = array_merge([
                 "item_id" => (int)$row["id"],
                 "product_id" => (int)$row["product_id"],
                 "name" => $row["product_name"],
@@ -114,7 +118,7 @@ try {
                 "cost_price" => ($row["cost_price"] !== null) ? (float)$row["cost_price"] : null,
                 "line_estimated_cost" => ($row["line_estimated_cost"] !== null) ? (float)$row["line_estimated_cost"] : null,
                 "current_stock" => ($row["current_stock"] !== null) ? (int)$row["current_stock"] : null
-            ];
+            ], $expiryMeta);
             if ($isStaff) {
                 unset($item["cost_price"], $item["line_estimated_cost"]);
             }
