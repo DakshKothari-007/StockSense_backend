@@ -243,6 +243,51 @@ class AdvisorEngine {
         $openPoCount = (int)($rowPo['open_count'] ?? 0);
         $pendingUnits = (int)($rowPo['pending_units'] ?? 0);
 
+        // 11. Expiring Products (Asia/Kolkata)
+        $expExpired = 0;
+        $expUrgent = 0;
+        $expWatch = 0;
+        $expTopItems = [];
+        try {
+            require_once __DIR__ . '/ExpiryHelper.php';
+            $todayDt = ExpiryHelper::todayInKolkata();
+            $expToday = $todayDt->format('Y-m-d');
+            $expUrgentEnd = $todayDt->modify('+' . ExpiryHelper::EXPIRY_URGENT_DAYS . ' days')->format('Y-m-d');
+            $expWatchEnd = $todayDt->modify('+' . ExpiryHelper::EXPIRY_WATCH_DAYS . ' days')->format('Y-m-d');
+
+            $stmtExp = $pdo->prepare("
+                SELECT
+                    COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date < ? THEN 1 ELSE 0 END), 0) AS expired_count,
+                    COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date >= ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS urgent_count,
+                    COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date > ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS watch_count
+                FROM products
+                WHERE shop_owner_id = ?
+                  AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%'))
+            ");
+            $stmtExp->execute([$expToday, $expToday, $expUrgentEnd, $expUrgentEnd, $expWatchEnd, $shopId]);
+            $rowExp = $stmtExp->fetch(PDO::FETCH_ASSOC) ?: [];
+            $expExpired = (int)($rowExp['expired_count'] ?? 0);
+            $expUrgent = (int)($rowExp['urgent_count'] ?? 0);
+            $expWatch = (int)($rowExp['watch_count'] ?? 0);
+
+            if (($expExpired + $expUrgent + $expWatch) > 0) {
+                $stmtExpList = $pdo->prepare("
+                    SELECT name, units, expiry_date
+                    FROM products
+                    WHERE shop_owner_id = ?
+                      AND expiry_date IS NOT NULL
+                      AND expiry_date <= ?
+                      AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%'))
+                    ORDER BY expiry_date ASC
+                    LIMIT 5
+                ");
+                $stmtExpList->execute([$shopId, $expWatchEnd]);
+                $expTopItems = $stmtExpList->fetchAll(PDO::FETCH_ASSOC);
+            }
+        } catch (Throwable $e) {
+            // Ignore if expiry columns are not migrated
+        }
+
         return [
             'total_products' => $totalProducts,
             'total_units' => $totalUnits,
@@ -264,7 +309,11 @@ class AdvisorEngine {
             'low_stock_count' => $lowStockCount,
             'out_of_stock_count' => $outOfStockCount,
             'open_po_count' => $openPoCount,
-            'pending_po_units' => $pendingUnits
+            'pending_po_units' => $pendingUnits,
+            'expiry_expired_count' => $expExpired,
+            'expiry_urgent_count' => $expUrgent,
+            'expiry_watch_count' => $expWatch,
+            'expiry_top_items' => $expTopItems
         ];
     }
 
@@ -316,6 +365,12 @@ class AdvisorEngine {
 
         if ($facts['open_po_count'] > 0) {
             $lines[] = "Open Purchase Orders: {$facts['open_po_count']} POs pending ({$facts['pending_po_units']} units incoming).";
+        }
+
+        $expTotal = ($facts['expiry_expired_count'] ?? 0) + ($facts['expiry_urgent_count'] ?? 0) + ($facts['expiry_watch_count'] ?? 0);
+        if ($expTotal > 0) {
+            $expNames = array_map(fn($e) => "{$e['name']} ({$e['expiry_date']})", $facts['expiry_top_items'] ?? []);
+            $lines[] = "Expiry Risk: {$facts['expiry_expired_count']} expired, {$facts['expiry_urgent_count']} within 10 days, {$facts['expiry_watch_count']} within 11-30 days" . (!empty($expNames) ? " (" . implode(', ', $expNames) . ")" : "") . ".";
         }
 
         return implode("\n", $lines);

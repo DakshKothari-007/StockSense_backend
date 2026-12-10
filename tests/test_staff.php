@@ -231,6 +231,7 @@ try {
         ['POST', '/inventory/update_product.php', ['id' => $prodAId]],
         ['POST', '/inventory/delete_product.php', ['id' => $prodAId]],
         ['GET', '/inventory/export_products.php', null],
+        ['GET', '/inventory/expiry_plan.php', null],
         ['POST', '/inventory/import_inventory.php', []],
         ['POST', '/notifications/dismiss.php', []],
         ['GET', '/notifications/list.php', null],

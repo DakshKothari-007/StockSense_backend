@@ -356,6 +356,14 @@ class AiTools {
             case 'get_category_margins':
                 return self::getCategoryMargins($pdo, $shopId);
 
+            case 'get_expiring_products':
+                return self::getExpiringProducts($pdo, $shopId);
+
+            case 'get_expiry_offer_plan':
+                $query = isset($args['product_name']) ? trim((string)$args['product_name']) : null;
+                $lang = isset($args['lang']) ? trim((string)$args['lang']) : 'en';
+                return self::getExpiryOfferPlan($pdo, $shopId, $query, $lang);
+
             case 'lowest_selling_products':
                 $period = strtolower(trim((string)($args['period'] ?? 'month')));
                 return self::lowestSellingProducts($pdo, $shopId, $period);
@@ -1449,6 +1457,151 @@ class AiTools {
                 ['label' => 'Top sellers', 'message' => 'What are my top selling products?'],
                 ['label' => 'Pricing strategy', 'message' => 'What profit margin should I set for grocery products?'],
                 ['label' => 'Check low stock', 'message' => 'Which items are low on stock?']
+            ]
+        ];
+    }
+
+    public static function getExpiringProducts(PDO $pdo, int $shopId): array {
+        require_once __DIR__ . '/ExpiryHelper.php';
+        $todayDt = ExpiryHelper::todayInKolkata();
+        $todayStr = $todayDt->format('Y-m-d');
+        $urgentEndStr = $todayDt->modify('+' . ExpiryHelper::EXPIRY_URGENT_DAYS . ' days')->format('Y-m-d');
+        $watchEndStr = $todayDt->modify('+' . ExpiryHelper::EXPIRY_WATCH_DAYS . ' days')->format('Y-m-d');
+
+        $aggStmt = $pdo->prepare("
+            SELECT
+                COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date < ? THEN 1 ELSE 0 END), 0) AS expired_count,
+                COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date >= ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS urgent_count,
+                COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND expiry_date > ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS watch_count
+            FROM products
+            WHERE shop_owner_id = ?
+              AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%'))
+        ");
+        $aggStmt->execute([$todayStr, $todayStr, $urgentEndStr, $urgentEndStr, $watchEndStr, $shopId]);
+        $agg = $aggStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+
+        $listStmt = $pdo->prepare("
+            SELECT id, name, sku, category, units, price, cost_price, mfg_date, expiry_date
+            FROM products
+            WHERE shop_owner_id = ?
+              AND expiry_date IS NOT NULL
+              AND expiry_date <= ?
+              AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%'))
+            ORDER BY expiry_date ASC, id ASC
+            LIMIT 10
+        ");
+        $listStmt->execute([$shopId, $watchEndStr]);
+        $items = [];
+        foreach ($listStmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $meta = ExpiryHelper::compute($r['mfg_date'] ?? null, $r['expiry_date'] ?? null, $todayDt);
+            $units = (int)$r['units'];
+            $cost = round((float)($r['cost_price'] ?? 0), 2);
+            $items[] = [
+                'product_id' => (int)$r['id'],
+                'name' => $r['name'],
+                'units' => $units,
+                'expiry_date' => $meta['expiry_date'],
+                'days_to_expiry' => $meta['days_to_expiry'],
+                'expiry_status' => $meta['expiry_status'],
+                'value_at_risk' => round($units * $cost, 2),
+            ];
+        }
+
+        return [
+            'result' => [
+                'expired_count' => (int)($agg['expired_count'] ?? 0),
+                'urgent_count' => (int)($agg['urgent_count'] ?? 0),
+                'watch_count' => (int)($agg['watch_count'] ?? 0),
+                'items' => $items,
+            ],
+            'cards' => [],
+            'actions' => [
+                ['label' => 'View plan', 'target' => 'expiry_plan'],
+                ['label' => 'View inventory', 'target' => 'inventory']
+            ],
+            'suggestions' => [
+                ['label' => 'Offer plan', 'message' => 'Offer plan for expiring products'],
+                ['label' => 'Check low stock', 'message' => 'Which items are low on stock?']
+            ]
+        ];
+    }
+
+    public static function getExpiryOfferPlan(PDO $pdo, int $shopId, ?string $productQuery = null, string $lang = 'en'): array {
+        require_once __DIR__ . '/ExpiryPlanner.php';
+        require_once __DIR__ . '/AiOfferAdvisor.php';
+
+        $todayDt = ExpiryHelper::todayInKolkata();
+        $todayStr = $todayDt->format('Y-m-d');
+        $watchEndStr = $todayDt->modify('+' . ExpiryHelper::EXPIRY_WATCH_DAYS . ' days')->format('Y-m-d');
+
+        $targetProduct = null;
+        if ($productQuery !== null && trim($productQuery) !== '') {
+            $q = trim($productQuery);
+            $stmt = $pdo->prepare("
+                SELECT id
+                FROM products
+                WHERE shop_owner_id = ?
+                  AND (name LIKE ? OR sku LIKE ?)
+                  AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%'))
+                ORDER BY (expiry_date IS NULL) ASC, expiry_date ASC, id ASC
+                LIMIT 1
+            ");
+            $like = "%{$q}%";
+            $stmt->execute([$shopId, $like, $like]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            if ($row) {
+                $targetProduct = (int)$row['id'];
+            }
+        }
+
+        if ($targetProduct === null) {
+            // Pick highest-urgency / earliest expiring active product within 30 days
+            $stmt = $pdo->prepare("
+                SELECT id
+                FROM products
+                WHERE shop_owner_id = ?
+                  AND expiry_date IS NOT NULL
+                  AND expiry_date >= ?
+                  AND expiry_date <= ?
+                  AND units > 0
+                  AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%'))
+                ORDER BY expiry_date ASC, units DESC, id ASC
+                LIMIT 1
+            ");
+            $stmt->execute([$shopId, $todayStr, $watchEndStr]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            if ($row) {
+                $targetProduct = (int)$row['id'];
+            }
+        }
+
+        if ($targetProduct === null) {
+            return [
+                'result' => [
+                    'found' => false,
+                    'product_query' => $productQuery,
+                ],
+                'cards' => [],
+                'actions' => [
+                    ['label' => 'View plan', 'target' => 'expiry_plan'],
+                    ['label' => 'View inventory', 'target' => 'inventory']
+                ]
+            ];
+        }
+
+        $planData = ExpiryPlanner::buildForProduct($pdo, $shopId, $targetProduct, $todayDt);
+        $advice = AiOfferAdvisor::choosePlan($pdo, $shopId, $planData, $lang, true);
+
+        return [
+            'result' => [
+                'found' => true,
+                'plan_data' => $planData,
+                'advice' => $advice,
+            ],
+            'cards' => [],
+            'actions' => [
+                ['label' => 'View plan', 'target' => 'expiry_plan'],
+                ['label' => 'View inventory', 'target' => 'inventory']
             ]
         ];
     }

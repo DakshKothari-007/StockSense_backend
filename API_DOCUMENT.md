@@ -1918,10 +1918,40 @@ Dukaan Mitra is the app's built-in intelligent AI assistant for shop owners. It 
           "label": "Today's sales",
           "message": "How much did I sell today?"
         }
+      ],
+      "plan_card": {
+        "product_id": 10,
+        "product_name": "Amul Gold Milk",
+        "units": 40,
+        "days_left": 10,
+        "at_risk_units": 25,
+        "value_at_risk": 1500,
+        "chosen_plan": "balanced",
+        "plans": {
+          "gentle": { "rows": [] },
+          "balanced": { "rows": [{ "date": "2026-12-10", "days_left": 10, "discount_pct": 5, "price": 95 }] },
+          "aggressive": { "rows": [] }
+        },
+        "reason": "...",
+        "tip": "...",
+        "pair_product_name": "Brown Bread",
+        "margin_note": null,
+        "source": "ai"
+      },
+      "expiring_list": [
+        {
+          "product_id": 10,
+          "name": "Amul Gold Milk",
+          "days_to_expiry": 10,
+          "expiry_status": "urgent",
+          "units": 40,
+          "value_at_risk": 2400
+        }
       ]
     }
   }
   ```
+  *(Note: `plan_card` is only present on `expiry_plan` replies and `expiring_list` is only present on `expiring_products` replies; older clients safely ignore them.)*
 
 ##### Special Intent: Stock Valuation (`stock_value`)
 - **Triggers**: Queries inquiring about money, capital, or rupee worth tied up or stuck in inventory across English, Hindi, Tamil, Hinglish, and Tanglish (e.g., *"How much money is stuck in low stock?"*, *"money stuck in slow stock"*, *"what is my total dead stock worth"*, *"स्टॉक में कितना पैसा अटका है"*, *"பணம் முடங்கி இருக்கும் சரக்கு"*).
@@ -2170,6 +2200,9 @@ Returns the authenticated caller's session identity (`role`: `"owner"` or `"staf
 - **Purchase Order Receipt (`POST reorder/receive.php`)**: Optional `items: [{product_id, mfg_date?, expiry_date?}]` updates product dates on receipt (allowed for both owner and staff).
 - **Dashboard (`GET dashboard/summary.php`)**: `data.inventory` includes `watch_count`, `urgent_count`, `expired_count`.
 - **Notifications (`type: "expiry"`)**: Aggregated once per day per shop (`"N products expire within 30 days"`, `"N products expire within 10 days, act now"`, `"N products have expired"`). Push notifications are sent once per day via `PushNotifier` / `push_log` dedupe for `urgent` and `expired` only.
+- **Offer Plan (`GET inventory/expiry_plan.php`, Owner-Only — `403` for Staff)**:
+  - With `?product_id=N&lang=en|hi|ta`: returns `facts`, all 3 deterministic `plans` (`gentle` 10%, `balanced` 15%, `aggressive` 20%, clamped to `floor((price - cost)/price*100) - 5` or 15% when cost missing, offer prices rounded and never below cost), `chosen_plan`, `reason`, `tip`, `pair_product_id`, `pair_product_name`, `source` (`"ai"` or `"rules"`), `at_risk_units`, `value_at_risk`. Cached daily in `ai_cache` (`cache_type: "expiry_plan"`).
+  - Without `product_id`: returns all `watch`, `urgent`, and `expired` products sorted by `value_at_risk` descending with rule-based `suggested_plan`, no AI calls.
 
 ### Staff Access Rules & Data Hiding
 - **Allowed for `role = "staff"`**:

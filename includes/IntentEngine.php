@@ -106,6 +106,18 @@ class IntentEngine {
             'desc' => 'Profit margins by product category',
             'params' => []
         ],
+        'expiring_products' => [
+            'name' => 'expiring_products',
+            'category' => 'data',
+            'desc' => 'Products expiring soon or already expired',
+            'params' => []
+        ],
+        'expiry_plan' => [
+            'name' => 'expiry_plan',
+            'category' => 'data',
+            'desc' => 'Clearance discount offer plan for expiring products',
+            'params' => ['product_name']
+        ],
         'profit_margin' => [
             'name' => 'profit_margin',
             'category' => 'data',
@@ -720,8 +732,8 @@ class IntentEngine {
             return false;
         }
 
-        // Exclude explicit user-shop personal inventory references and low-stock queries
-        if (preg_match('/\b(my\s+stock|my\s+sales?|my\s+inventory|my\s+shop|my\s+store|my\s+orders?|my\s+profit|my\s+margin|meri\s+sale|mera\s+stock|hamari\s+bikri|reorder\s+list|low\s+(?:in|on)\s+stock|running\s+low|low\s+stock|short\s+on\s+stock|stock\s+is\s+low|what\s+is\s+low)\b|(मेरा\s+स्टॉक|मेरी\s+बिक्री|कम\s+स्टॉक|स्टॉक\s+कम|क्या\s+कम\s+है|என்\s+விற்பனை|என்\s+இருப்பு|குறைவான\s+இருப்பு|இருப்பு\s+குறைவு|ஸ்டாக்\s+குறைவு)/iu', $t)) {
+        // Exclude explicit user-shop personal inventory references and low-stock / expiry queries
+        if (preg_match('/\b(my\s+stock|my\s+sales?|my\s+inventory|my\s+shop|my\s+store|my\s+orders?|my\s+profit|my\s+margin|meri\s+sale|mera\s+stock|hamari\s+bikri|reorder\s+list|low\s+(?:in|on)\s+stock|running\s+low|low\s+stock|short\s+on\s+stock|stock\s+is\s+low|what\s+is\s+low|expir(?:e|es|ed|ing|y)|best\s+before|use\s+by)\b|(मेरा\s+स्टॉक|मेरी\s+बिक्री|कम\s+स्टॉक|स्टॉक\s+कम|क्या\s+कम\s+है|एक्सपायर|खराब|என்\s+விற்பனை|என்\s+இருப்பு|குறைவான\s+இருப்பு|இருப்பு\s+குறைவு|ஸ்டாக்\s+குறைவு|காலாவதி)/iu', $t)) {
             return false;
         }
 
@@ -920,11 +932,14 @@ class IntentEngine {
         // Low-stock data lookup: "What is low in stock?", "running low", "short on stock", "stock is low"
         $isLowStockLookup = (bool)preg_match('/\b(low\s+(?:in|on)\s+stock|running\s+low|low\s+stock|what\s+is\s+low|short\s+on\s+stock|stock\s+is\s+low|kam\s+stock|kya\s+kam\s+hai|stock\s+kam\s+hai|iruppu\s+kuraivu|enna\s+kuraivu)\b|(कम\s+स्टॉक|स्टॉक\s+कम|क्या\s+कम\s+है|कम\s+माल|स्टॉक\s+खत्म|குறைவான\s+இருப்பு|இருப்பு\s+குறைவு|ஸ்டாக்\s+குறைவு|என்ன\s+குறைவு|குறைவாக\s+உள்ள)/iu', $lower);
 
+        // Expiry & offer plan queries: "what is expiring soon?", "offer plan for expiring products", "how do I sell X before it expires"
+        $isExpiryLookup = (bool)preg_match('/\b(expir(?:e|es|ed|ing|y)|best\s+before|use\s+by)\b|(एक्सपायर|खराब\s+होने|காலாவதி)/iu', $lower);
+
         // 4. Evaluate Lookup Signals
         $hasLookupCue = false;
         $lookupConfidence = 0.0;
 
-        if ($isAppHelp || $isPureReorderLookup || $isEntityList || $isDataReport || $isConfiguredSalesPlan || $isDocumentRequest || $isStockValueQuery || $isCategoryMarginQuery || $isLowStockLookup) {
+        if ($isAppHelp || $isPureReorderLookup || $isEntityList || $isDataReport || $isConfiguredSalesPlan || $isDocumentRequest || $isStockValueQuery || $isCategoryMarginQuery || $isLowStockLookup || $isExpiryLookup) {
             $hasLookupCue = true;
             $lookupConfidence = 0.99;
         } elseif ($isPureCount) {
@@ -1348,6 +1363,22 @@ class IntentEngine {
             $candidates['sales_today'] = 0.88;
         }
 
+        // Expiry & Offer Plan
+        if (preg_match('/\b(expir(?:e|es|ed|ing|y)|best\s+before|use\s+by)\b|(एक्सपायर|खराब\s+होने|காலாவதி)/iu', $lower) ||
+            preg_match('/\b(discount|offer)\s+plan\b/i', $lower)) {
+            if (preg_match('/\b(plan|offer|discount|clearance|clear|how\s+(?:do\s+i|to)\s+sell)\b|(ऑफर|छूट|योजना|தள்ளுபடி|திட்டம்)/iu', $lower)) {
+                $candidates['expiry_plan'] = 0.99;
+                if (preg_match('/(?:sell|for)\s+([a-z0-9\s\.\-]{2,40}?)(?:\s+before\s+it\s+expires?|\s+before\s+expiry|$|\?)/i', $rawMessage, $mProd)) {
+                    $candName = trim($mProd[1]);
+                    if (!preg_match('/^(expiring\s+(?:products?|items?)|products?|items?)$/i', $candName)) {
+                        $params['product_name'] = $candName;
+                    }
+                }
+            } else {
+                $candidates['expiring_products'] = 0.99;
+            }
+        }
+
         // Category margins vs Profit Margin vs Product Info
         if (!empty($matchedConcepts['category']) && !empty($matchedConcepts['profit']) &&
             !preg_match('/\b(should\s+i|how\s+to\s+set|how\s+to\s+price|pricing|strategy|suggest|recommend|ideal|average|industry)\b/i', $lower)) {
@@ -1662,6 +1693,16 @@ class IntentEngine {
             case 'category_margins':
                 $res = AiTools::getCategoryMargins($pdo, $shopId);
                 $formatted = AiEngine::formatCategoryMarginsResponse($res['result'], $lang);
+                break;
+
+            case 'expiring_products':
+                $res = AiTools::getExpiringProducts($pdo, $shopId);
+                $formatted = AiEngine::formatExpiringProductsResponse($res['result'], $lang);
+                break;
+
+            case 'expiry_plan':
+                $res = AiTools::getExpiryOfferPlan($pdo, $shopId, $params['product_name'] ?? null, $lang);
+                $formatted = AiEngine::formatExpiryPlanResponse($res['result'], $lang);
                 break;
 
             case 'categories':

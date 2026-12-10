@@ -1342,6 +1342,221 @@ EOT;
         ];
     }
 
+    public static function formatExpiringProductsResponse(array $data, string $lang): array {
+        $expired = (int)($data['expired_count'] ?? 0);
+        $urgent = (int)($data['urgent_count'] ?? 0);
+        $watch = (int)($data['watch_count'] ?? 0);
+        $items = $data['items'] ?? [];
+        $total = $expired + $urgent + $watch;
+
+        $lines = [];
+        foreach (array_slice($items, 0, 5) as $it) {
+            $d = $it['days_to_expiry'];
+            $tag = ($d < 0) ? 'Expired' : (($d === 0) ? 'Today' : "{$d}d left");
+            $lines[] = "• {$it['name']} ({$it['units']} units, {$tag})";
+        }
+        $listText = implode("\n", $lines);
+
+        if ($lang === 'hi') {
+            $answer = ($total === 0)
+                ? 'अगले 30 दिनों में कोई उत्पाद एक्सपायर नहीं हो रहा है।'
+                : "एक्सपायरी स्थिति: {$expired} एक्सपायर हो चुके, {$urgent} अगले 10 दिनों में, {$watch} अगले 11–30 दिनों में:\n{$listText}";
+            $actions = [
+                ['label' => 'योजना देखें', 'target' => 'expiry_plan'],
+                ['label' => 'इन्वेंटरी देखें', 'target' => 'inventory']
+            ];
+            $suggestions = [
+                ['label' => 'ऑफर प्लान', 'message' => 'Offer plan for expiring products']
+            ];
+        } elseif ($lang === 'ta') {
+            $answer = ($total === 0)
+                ? 'அடுத்த 30 நாட்களில் காலாவதியாகும் பொருட்கள் எதுவும் இல்லை.'
+                : "காலாவதி நிலை: {$expired} காலாவதியானவை, {$urgent} 10 நாட்களுக்குள், {$watch} 11–30 நாட்களுக்குள்:\n{$listText}";
+            $actions = [
+                ['label' => 'திட்டத்தைக் காண்க', 'target' => 'expiry_plan'],
+                ['label' => 'இருப்பு விவரம்', 'target' => 'inventory']
+            ];
+            $suggestions = [
+                ['label' => 'தள்ளுபடி திட்டம்', 'message' => 'Offer plan for expiring products']
+            ];
+        } else {
+            $answer = ($total === 0)
+                ? 'No products are expiring within the next 30 days.'
+                : "Expiry summary: {$expired} expired, {$urgent} within 10 days, {$watch} within 11–30 days:\n{$listText}";
+            $actions = [
+                ['label' => 'View plan', 'target' => 'expiry_plan'],
+                ['label' => 'View inventory', 'target' => 'inventory']
+            ];
+            $suggestions = [
+                ['label' => 'Offer plan', 'message' => 'Offer plan for expiring products']
+            ];
+        }
+
+        $expiringList = [];
+        foreach ($items as $it) {
+            $expiringList[] = [
+                'product_id' => (int)($it['product_id'] ?? 0),
+                'name' => (string)($it['name'] ?? ''),
+                'days_to_expiry' => isset($it['days_to_expiry']) ? (int)$it['days_to_expiry'] : null,
+                'expiry_status' => (string)($it['expiry_status'] ?? 'none'),
+                'units' => (int)($it['units'] ?? 0),
+                'value_at_risk' => round((float)($it['value_at_risk'] ?? 0), 2),
+            ];
+        }
+
+        return [
+            'answer' => $answer,
+            'cards' => [],
+            'actions' => $actions,
+            'suggestions' => $suggestions,
+            'expiring_list' => $expiringList,
+            '_answered_by' => 'sql',
+        ];
+    }
+
+    public static function formatExpiryPlanResponse(array $data, string $lang): array {
+        $actions = [
+            ['label' => 'View plan', 'target' => 'expiry_plan'],
+            ['label' => 'View inventory', 'target' => 'inventory']
+        ];
+        if (empty($data['found'])) {
+            $msg = match ($lang) {
+                'hi' => 'अभी एक्सपायर होने वाला कोई सक्रिय उत्पाद नहीं मिला।',
+                'ta' => 'தற்போது காலாவதியாகும் செயலில் உள்ள பொருள் எதுவும் கிடைக்கவில்லை.',
+                default => 'No expiring product needing an offer plan was found.',
+            };
+            return ['answer' => $msg, 'cards' => [], 'actions' => $actions, 'suggestions' => [], '_answered_by' => 'rules'];
+        }
+
+        $planData = $data['plan_data'];
+        $advice = $data['advice'];
+        $facts = $planData['facts'];
+        $name = $facts['name'];
+
+        if ($planData['status'] === 'expired') {
+            $msg = match ($lang) {
+                'hi' => "{$name} पहले ही एक्सपायर हो चुका है। कृपया इसे शेल्फ से हटा दें (नुकसान: Rs {$planData['loss']})।",
+                'ta' => "{$name} ஏற்கனவே காலாவதியாகிவிட்டது. அலமாரியிலிருந்து அகற்றவும் (இழப்பு: Rs {$planData['loss']}).",
+                default => "{$name} has already expired. Action: Remove from shelf (Loss: Rs {$planData['loss']}).",
+            };
+            return ['answer' => $msg, 'cards' => [], 'actions' => $actions, 'suggestions' => [], '_answered_by' => 'rules'];
+        }
+
+        if ($planData['status'] === 'on_track') {
+            $msg = match ($lang) {
+                'hi' => "{$name} समय पर बिक जाएगा, किसी ऑफर की आवश्यकता नहीं है।",
+                'ta' => "{$name} நேரத்திற்குள் விற்றுவிடும், தள்ளுபடி தேவையில்லை.",
+                default => "{$name}: {$planData['note']}",
+            };
+            return ['answer' => $msg, 'cards' => [], 'actions' => $actions, 'suggestions' => [], '_answered_by' => 'rules'];
+        }
+
+        $chosenKey = $advice['chosen_plan'] ?? ($planData['rule_choice'] ?? 'balanced');
+        $chosenPlan = $planData['plans'][$chosenKey] ?? reset($planData['plans']);
+        $rows = $chosenPlan['rows'] ?? [];
+
+        $todayStr = ExpiryHelper::todayInKolkata()->format('Y-m-d');
+        $rowLines = [];
+        foreach ($rows as $r) {
+            $priceRs = (int)round((float)($r['offer_price'] ?? 0));
+            $disc = (int)($r['discount_pct'] ?? 0);
+            if (!empty($r['is_summary'])) {
+                $endFmt = !empty($r['end_date']) ? date('d M', strtotime((string)$r['end_date'])) : '';
+                $rowLines[] = "Today to {$endFmt}: {$disc}% off, Rs {$priceRs} (early phase)";
+            } else {
+                $dateStr = (string)($r['date'] ?? '');
+                $dateFmt = $dateStr !== '' ? date('d M', strtotime($dateStr)) : '';
+                $prefix = ($dateStr === $todayStr) ? "Today, {$dateFmt}" : $dateFmt;
+                $rowLines[] = "{$prefix}: {$disc}% off, Rs {$priceRs}";
+            }
+        }
+        $stepsText = implode("\n", $rowLines);
+
+        $reason = trim((string)($advice['reason'] ?? ''));
+        $tip = trim((string)($advice['tip'] ?? ''));
+        $pairName = $advice['pair_product_name'] ?? null;
+        $source = (($advice['source'] ?? 'rules') === 'ai') ? 'ai' : 'rules';
+
+        $atRiskUnits = (int)($planData['at_risk_units'] ?? 0);
+        $valueAtRisk = round((float)($planData['value_at_risk'] ?? 0), 2);
+        $lossWholeRs = (int)round($valueAtRisk);
+        $lossLine = match ($lang) {
+            'hi' => "{$atRiskUnits} यूनिट बिना बिके रह सकते हैं, लागत मूल्य लगभग Rs {$lossWholeRs}।",
+            'ta' => "{$atRiskUnits} யூனிட்கள் விற்காமல் போகலாம், அடக்க விலை சுமார் Rs {$lossWholeRs}.",
+            default => "{$atRiskUnits} units may go unsold, about Rs {$lossWholeRs} at cost.",
+        };
+
+        $marginNote = !empty($chosenPlan['was_clamped'])
+            ? "Limited to {$chosenPlan['peak_discount_pct']}% to keep your price above cost."
+            : null;
+
+        $header = match ($lang) {
+            'hi' => "{$name} के लिए {$chosenPlan['label']} ऑफर प्लान:",
+            'ta' => "{$name} க்கான {$chosenPlan['label']} தள்ளுபடி திட்டம்:",
+            default => "{$chosenPlan['label']} offer plan for {$name}:",
+        };
+
+        $parts = [$header, $lossLine];
+        if ($marginNote !== null) {
+            $parts[] = $marginNote;
+        }
+        if ($stepsText !== '') {
+            $parts[] = $stepsText;
+        }
+        if ($reason !== '') {
+            $parts[] = $reason;
+        }
+        if ($tip !== '') {
+            $parts[] = "Tip: {$tip}";
+        }
+        $answer = implode("\n", $parts);
+
+        $structuredPlans = [];
+        foreach (['gentle', 'balanced', 'aggressive'] as $pKey) {
+            $pObj = $planData['plans'][$pKey] ?? null;
+            if (!$pObj) {
+                continue;
+            }
+            $mappedRows = [];
+            foreach (($pObj['rows'] ?? []) as $r) {
+                $mappedRows[] = [
+                    'date' => (string)($r['date'] ?? ''),
+                    'days_left' => isset($r['days_left']) ? (int)$r['days_left'] : 0,
+                    'discount_pct' => (int)($r['discount_pct'] ?? 0),
+                    'price' => round((float)($r['offer_price'] ?? 0), 2),
+                ];
+            }
+            $structuredPlans[$pKey] = ['rows' => $mappedRows];
+        }
+
+        $planCard = [
+            'product_id' => (int)($facts['product_id'] ?? 0),
+            'product_name' => (string)$name,
+            'units' => (int)($facts['units'] ?? 0),
+            'days_left' => isset($facts['days_to_expiry']) ? (int)$facts['days_to_expiry'] : 0,
+            'at_risk_units' => $atRiskUnits,
+            'value_at_risk' => $valueAtRisk,
+            'chosen_plan' => (string)$chosenKey,
+            'plans' => $structuredPlans,
+            'reason' => $reason,
+            'tip' => $tip,
+            'pair_product_name' => $pairName,
+            'margin_note' => $marginNote,
+            'source' => $source,
+        ];
+
+        return [
+            'answer' => $answer,
+            'cards' => [],
+            'actions' => $actions,
+            'suggestions' => [
+                ['label' => 'Expiring products', 'message' => 'What is expiring soon?']
+            ],
+            'plan_card' => $planCard,
+            '_answered_by' => ($source === 'ai') ? 'gemini' : 'rules',
+        ];
+    }
+
     public static function formatLowestSellersResponse(array $products, array $cards, string $period, string $lang): array {
         $count = count($products);
         $lines = [];
@@ -2523,6 +2738,12 @@ EOT;
             'actions' => array_values($dedupedActions),
             'suggestions' => array_values($dedupedSuggestions)
         ];
+        if (array_key_exists('plan_card', $rawResult)) {
+            $result['plan_card'] = $rawResult['plan_card'];
+        }
+        if (array_key_exists('expiring_list', $rawResult)) {
+            $result['expiring_list'] = $rawResult['expiring_list'];
+        }
 
         // Increment usage and store in cache (5 minutes TTL)
         self::incrementUsage($pdo, $shopId);
@@ -2608,8 +2829,13 @@ EOT;
             }
 
             // 4. Direct Data Path (Shop-wide aggregate data questions: low stock, sales, reorder, slow moving, top sellers, open orders)
+            $tDirect = microtime(true);
             $directDataResult = self::tryDirectDataPath($pdo, $shopId, $message, $history, $languageHint);
             if ($directDataResult !== null) {
+                $elapsedDirect = (int)round((microtime(true) - $tDirect) * 1000);
+                $answeredByDirect = $directDataResult['_answered_by'] ?? 'sql';
+                unset($directDataResult['_answered_by']);
+                error_log("[AI_TIMING] answered_by={$answeredByDirect} elapsed_ms={$elapsedDirect}");
                 return self::finalizeAndCacheResponse($pdo, $shopId, $cacheKey, $directDataResult, $config);
             }
         }
