@@ -146,6 +146,7 @@ try {
 
     $updatedStockList = [];
     $receivedProductIds = [];
+    $warnings = [];
     foreach ($items as $it) {
         $pid = (int)$it["product_id"];
         $qty = (int)$it["quantity"];
@@ -155,38 +156,52 @@ try {
         $effMfg = $it["mfg_date"] ?? null;
         $effExp = $it["expiry_date"] ?? null;
         $override = $itemDatesByProduct[$pid] ?? null;
-        if ($override !== null) {
-            $hasMfg = array_key_exists("mfg_date", $override);
-            $hasExp = array_key_exists("expiry_date", $override);
-            if ($hasMfg || $hasExp) {
-                $v = ExpiryHelper::validateDates(
-                    $override["mfg_date"] ?? null,
-                    $override["expiry_date"] ?? null,
-                    $effMfg,
-                    $effExp,
-                    $hasMfg,
-                    $hasExp
-                );
-                if (!$v["ok"]) {
-                    $pdo->rollBack();
-                    http_response_code(422);
-                    echo json_encode([
-                        "status" => false,
-                        "message" => $v["error"],
-                        "data" => (object)[]
-                    ]);
-                    exit;
+        $hasMfg = $override !== null && array_key_exists("mfg_date", $override) && $override["mfg_date"] !== null && trim((string)$override["mfg_date"]) !== "";
+        $hasExp = $override !== null && array_key_exists("expiry_date", $override) && $override["expiry_date"] !== null && trim((string)$override["expiry_date"]) !== "";
+
+        if ($hasMfg || $hasExp) {
+            $v = ExpiryHelper::validateDates(
+                $override["mfg_date"] ?? null,
+                $override["expiry_date"] ?? null,
+                $effMfg,
+                $effExp,
+                $hasMfg,
+                $hasExp
+            );
+            if (!$v["ok"]) {
+                $pdo->rollBack();
+                http_response_code(422);
+                echo json_encode([
+                    "status" => false,
+                    "message" => $v["error"],
+                    "data" => (object)[]
+                ]);
+                exit;
+            }
+            $effMfg = $v["mfg_date"];
+            $effExp = $v["expiry_date"];
+            $updateDatesStmt->execute([$effMfg, $effExp, $pid, $shopOwnerId]);
+        } else {
+            if ($prevUnits <= 0) {
+                $effMfg = null;
+                $effExp = null;
+                $updateDatesStmt->execute([null, null, $pid, $shopOwnerId]);
+            } else {
+                $oldExpiryMeta = ExpiryHelper::compute($effMfg, $effExp);
+                if ($oldExpiryMeta["expiry_status"] === "expired") {
+                    $warnings[] = [
+                        "product_id" => $pid,
+                        "name" => $it["name"],
+                        "message" => "Old stock is expired. Remove it first, or enter the new expiry date."
+                    ];
                 }
-                $effMfg = $v["mfg_date"];
-                $effExp = $v["expiry_date"];
-                $updateDatesStmt->execute([$effMfg, $effExp, $pid, $shopOwnerId]);
             }
         }
 
         $updateStockStmt->execute([$qty, $pid, $shopOwnerId]);
         $receivedProductIds[] = $pid;
 
-        $expiryMeta = ExpiryHelper::compute($effMfg, $effExp);
+        $expiryMeta = ExpiryHelper::compute($effMfg, $effExp, null, $newUnits);
         $updatedStockList[] = array_merge([
             "product_id" => $pid,
             "product_name" => $it["name"],
@@ -212,7 +227,8 @@ try {
         "status" => "received",
         "received_at" => $orderMeta["received_at"],
         "total_products_updated" => count($updatedStockList),
-        "updated_products" => $updatedStockList
+        "updated_products" => $updatedStockList,
+        "warnings" => $warnings
     ];
     if ($receivedByStaffId !== null) {
         $responseData["received_by_staff_id"] = $receivedByStaffId;

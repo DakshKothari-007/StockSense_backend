@@ -208,6 +208,9 @@ try {
 
     $hasMfgDate = array_key_exists("mfg_date", $data);
     $hasExpiryDate = array_key_exists("expiry_date", $data);
+    $warnings = [];
+    $prevUnits = (int)($existing["units"] ?? 0);
+
     if ($hasMfgDate || $hasExpiryDate) {
         $dateValidation = ExpiryHelper::validateDates(
             $data["mfg_date"] ?? null,
@@ -234,6 +237,20 @@ try {
             $fields[] = "expiry_date = ?";
             $params[] = $dateValidation["expiry_date"];
         }
+    } elseif ($unitsChanged && $effectiveUnits > $prevUnits) {
+        if ($prevUnits <= 0) {
+            $fields[] = "mfg_date = NULL";
+            $fields[] = "expiry_date = NULL";
+        } else {
+            $oldExpMeta = ExpiryHelper::compute($existing["mfg_date"] ?? null, $existing["expiry_date"] ?? null);
+            if ($oldExpMeta["expiry_status"] === "expired") {
+                $warnings[] = [
+                    "product_id" => $targetId,
+                    "name" => $data["name"] ?? $existing["name"],
+                    "message" => "Old stock is expired. Remove it first, or enter the new expiry date."
+                ];
+            }
+        }
     }
 
     if (empty($fields)) {
@@ -257,13 +274,14 @@ try {
     $fetchStmt = $pdo->prepare("SELECT id, name, sku, category, description, price, cost_price, units, min_stock_threshold, mfg_date, expiry_date, status, icon_type, icon_key, updated_at FROM products WHERE id = ?");
     $fetchStmt->execute([$targetId]);
     $updated = $fetchStmt->fetch(PDO::FETCH_ASSOC);
-    $expiryMeta = ExpiryHelper::compute($updated["mfg_date"] ?? null, $updated["expiry_date"] ?? null);
+    $expiryMeta = ExpiryHelper::compute($updated["mfg_date"] ?? null, $updated["expiry_date"] ?? null, null, (int)$updated["units"]);
 
     http_response_code(200);
     echo json_encode([
         "status" => true,
         "message" => "Product updated successfully.",
         "data" => [
+            "warnings" => $warnings,
             "product" => array_merge([
                 "id" => (string)$updated["id"],
                 "name" => $updated["name"],

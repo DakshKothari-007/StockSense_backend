@@ -509,6 +509,8 @@ try {
     $skuToIconKey = [];
     $unmatchedForAi = [];
 
+    $warnings = [];
+
     foreach ($validRowsToInsert as $item) {
         $sku = $item['sku'];
         $name = $item['name'] ?? '';
@@ -578,6 +580,8 @@ try {
     $outOfStockCreated = [];
     $affectedProductIds = [];
 
+    $warnings = [];
+
     foreach ($validRowsToInsert as $item) {
         $checkStmt->execute([$ownerId, $item['sku']]);
         $existing = $checkStmt->fetch(PDO::FETCH_ASSOC);
@@ -588,8 +592,33 @@ try {
             $updateName = (!empty($item['name'])) ? $item['name'] : $existing['name'];
             $updateCategory = (!empty($item['category'])) ? $item['category'] : (!empty($existing['category']) ? $existing['category'] : 'General');
             $updateMinStock = ($colMinStockIdx !== null && $item['min_stock_threshold'] > 0) ? $item['min_stock_threshold'] : (int)($existing['min_stock_threshold'] ?? 10);
-            $updateMfg = ($item['mfg_date'] !== null) ? $item['mfg_date'] : ($existing['mfg_date'] ?? null);
-            $updateExpiry = ($item['expiry_date'] !== null) ? $item['expiry_date'] : ($existing['expiry_date'] ?? null);
+            $isSetStock = ($item['force_set_zero'] || $shopImportMode === 'REPLACE');
+            $prevUnits = (int)$existing['units'];
+            $hasGivenDates = ($item['mfg_date'] !== null || $item['expiry_date'] !== null);
+
+            if ($hasGivenDates) {
+                $updateMfg = ($item['mfg_date'] !== null) ? $item['mfg_date'] : ($existing['mfg_date'] ?? null);
+                $updateExpiry = ($item['expiry_date'] !== null) ? $item['expiry_date'] : ($existing['expiry_date'] ?? null);
+            } elseif (!$isSetStock) {
+                if ($prevUnits <= 0) {
+                    $updateMfg = null;
+                    $updateExpiry = null;
+                } else {
+                    $oldExpMeta = ExpiryHelper::compute($existing['mfg_date'] ?? null, $existing['expiry_date'] ?? null);
+                    if ($oldExpMeta['expiry_status'] === 'expired') {
+                        $warnings[] = [
+                            'product_id' => (int)$existing['id'],
+                            'name' => $updateName,
+                            'message' => 'Old stock is expired. Remove it first, or enter the new expiry date.'
+                        ];
+                    }
+                    $updateMfg = $existing['mfg_date'] ?? null;
+                    $updateExpiry = $existing['expiry_date'] ?? null;
+                }
+            } else {
+                $updateMfg = $existing['mfg_date'] ?? null;
+                $updateExpiry = $existing['expiry_date'] ?? null;
+            }
 
             // Never overwrite owner's manual choice or existing icon
             $finalIconKey = $existing['icon_key'];
@@ -599,7 +628,6 @@ try {
                 }
             }
 
-            $isSetStock = ($item['force_set_zero'] || $shopImportMode === 'REPLACE');
             $stmtToUse = $isSetStock ? $updateStmtSet : $updateStmtAdd;
 
             $stmtToUse->execute([
@@ -754,7 +782,8 @@ try {
             "new_inventory_value" => "₹" . number_format($newInventoryValue, 0),
             "new_inventory_value_raw" => round($newInventoryValue, 2),
             "out_of_stock_products" => $outOfStockCreated,
-            "out_of_stock_count" => count($outOfStockCreated)
+            "out_of_stock_count" => count($outOfStockCreated),
+            "warnings" => $warnings
         ]
     ]);
 

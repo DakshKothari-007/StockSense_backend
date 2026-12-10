@@ -105,7 +105,8 @@ try {
         $itemsStmt->execute($orderIds);
         $isStaff = isStaffAuth($owner);
         while ($row = $itemsStmt->fetch(PDO::FETCH_ASSOC)) {
-            $expiryMeta = ExpiryHelper::compute($row["mfg_date"] ?? null, $row["expiry_date"] ?? null);
+            $curStock = ($row["current_stock"] !== null) ? (int)$row["current_stock"] : null;
+            $expiryMeta = ExpiryHelper::compute($row["mfg_date"] ?? null, $row["expiry_date"] ?? null, null, $curStock);
             $item = array_merge([
                 "item_id" => (int)$row["id"],
                 "product_id" => (int)$row["product_id"],

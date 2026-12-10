@@ -2193,11 +2193,16 @@ Returns the authenticated caller's session identity (`role`: `"owner"` or `"staf
 - **Validation (`422`)**: Invalid calendar date, `mfg_date` in the future, or `expiry_date < mfg_date`. Both fields are optional (`""` / `null` clears to `NULL`). Past `expiry_date` is allowed.
 - **Computed read-time fields** (`add_product.php`, `update_product.php`, `get_products.php`, `get_product_detail.php`, `reorder/orders.php`, `reorder/receive.php`):
   - `days_to_expiry`: signed days from today (`Asia/Kolkata`), negative if expired, `null` if no `expiry_date`.
-  - `expiry_status`: `none` | `ok` (`> 30` days) | `watch` (`11..30` days) | `urgent` (`0..10` days) | `expired` (`< 0` days). Constants: `EXPIRY_WATCH_DAYS = 30`, `EXPIRY_URGENT_DAYS = 10`.
+  - `expiry_status`: `none` | `ok` (`> 30` days) | `watch` (`11..30` days) | `urgent` (`0..10` days) | `expired` (`< 0` days). Products with `units <= 0` always return `expiry_status = "none"`. Constants: `EXPIRY_WATCH_DAYS = 30`, `EXPIRY_URGENT_DAYS = 10`.
   - `shelf_life_used_pct`: `0..100` percentage when both `mfg_date` and `expiry_date` exist, else `null`.
 - **Filtering (`GET inventory/get_products.php`)**: `expiry=watch|urgent|expired|at_risk` (`at_risk` returns expired + urgent + watch) sorts by `expiry_date ASC` with `NULL`s last.
-- **Import (`import/validate.php`, `import/execute.php`)**: Optional `Manufacturing Date` (`Mfg Date`, `MFG`, `Manufactured On`, `Packed On`) and `Expiry Date` (`Expiry`, `Exp Date`, `EXP`, `Best Before`, `Use By`). Supports `YYYY-MM-DD`, `DD/MM/YYYY`, `DD-MM-YYYY`, `DD-MMM-YYYY`, and Excel serial dates. Blank cells do not erase existing dates.
-- **Purchase Order Receipt (`POST reorder/receive.php`)**: Optional `items: [{product_id, mfg_date?, expiry_date?}]` updates product dates on receipt (allowed for both owner and staff).
+- **Receiving Stock (`POST reorder/receive.php`, `POST import/execute.php` ADD mode, `POST inventory/update_product.php` units increase)**:
+  1. If dates are given for an item, validate and set them.
+  2. If NO dates are given and previous `units <= 0`: clear `mfg_date` and `expiry_date` (`NULL`).
+  3. If NO dates are given, previous `units > 0`, and old `expiry_date` is in the past: keep the old dates and add `{ "product_id", "name", "message": "Old stock is expired. Remove it first, or enter the new expiry date." }` to `data.warnings`.
+  4. If NO dates are given and old `expiry_date` is in the future (or `null`): keep it.
+- **Import (`import/validate.php`, `import/execute.php`)**: Optional `Manufacturing Date` (`Mfg Date`, `MFG`, `Manufactured On`, `Packed On`) and `Expiry Date` (`Expiry`, `Exp Date`, `EXP`, `Best Before`, `Use By`). Supports `YYYY-MM-DD`, `DD/MM/YYYY`, `DD-MM-YYYY`, `DD-MMM-YYYY`, and Excel serial dates. `data.warnings` returns any expired-stock warnings in ADD mode.
+- **Purchase Order Receipt (`POST reorder/receive.php`)**: Optional `items: [{product_id, mfg_date?, expiry_date?}]` updates product dates on receipt (allowed for both owner and staff) and returns `data.warnings`.
 - **Dashboard (`GET dashboard/summary.php`)**: `data.inventory` includes `watch_count`, `urgent_count`, `expired_count`.
 - **Notifications (`type: "expiry"`)**: Aggregated once per day per shop (`"N products expire within 30 days"`, `"N products expire within 10 days, act now"`, `"N products have expired"`). Push notifications are sent once per day via `PushNotifier` / `push_log` dedupe for `urgent` and `expired` only.
 - **Offer Plan (`GET inventory/expiry_plan.php`, Owner-Only — `403` for Staff)**:
@@ -2205,9 +2210,9 @@ Returns the authenticated caller's session identity (`role`: `"owner"` or `"staf
   - Without `product_id` (supports `?ai=0` to skip Gemini and use rules only): returns `items` (all `watch` and `urgent` products needing an offer, sorted `urgent` first then `value_at_risk` descending, with `chosen_plan`, `today_discount_pct`, `today_price`, `rows`, `plans`, `reason`, `tip`, `pair_product_name`, `margin_note`, `source`), `expired_items` (`product_id`, `name`, `units`, `loss_at_cost`, `action: "Remove from shelf"`), `on_track_items` (`name`, `days_left`, `"no plan"`), and `expired_loss_total` (30-day write-off cost total). Uses one batched Gemini call for up to 15 products cached daily in `ai_cache` (`cache_type: "expiry_plan_all"`).
 - **Write Off Expired Stock (`POST inventory/write_off_expired.php`, Owner-Only — `403` for Staff)**:
   - Body: `{ "product_id": 123 }`.
-  - Validates ownership (`404` if not found) and `expiry_status === "expired"` (`422` `"Product is not expired"` otherwise).
   - If `units` is already `0`, returns `200` with `units_removed: 0`, `loss: 0`, and records no row.
-  - Otherwise in one transaction: sets `units = 0`, recomputes stock status (`"Out of stock"` unless Archived/Inactive), inserts a `stock_write_offs` row (`reason = "expired"`, `cost_value = units * cost_price`), and returns `units_removed`, `loss`, and `new_status`.
+  - Validates ownership (`404` if not found) and `expiry_status === "expired"` (`422` `"Product is not expired"` otherwise).
+  - Otherwise in one transaction: sets `units = 0`, clears `mfg_date = NULL` and `expiry_date = NULL`, recomputes stock status (`"Out of stock"` unless Archived/Inactive), inserts a `stock_write_offs` row (`reason = "expired"`, `cost_value = units * cost_price`), and returns `units_removed`, `loss`, and `new_status`.
   - `dashboard/summary.php` also exposes `inventory.expired_loss_total` (sum of `stock_write_offs.cost_value` in the last 30 days) and excludes 0-unit products from `watch_count`, `urgent_count`, `expired_count`, expiry notifications, and expiry plans.
 
 ### Staff Access Rules & Data Hiding

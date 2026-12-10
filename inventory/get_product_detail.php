@@ -146,7 +146,7 @@ try {
 
     $status = StockStatusHelper::computeStatus($units, $threshold, $product["status"] ?? null);
     $statusColorHex = StockStatusHelper::statusColorHex($status);
-    $expiryMeta = ExpiryHelper::compute($product["mfg_date"] ?? null, $product["expiry_date"] ?? null);
+    $expiryMeta = ExpiryHelper::compute($product["mfg_date"] ?? null, $product["expiry_date"] ?? null, null, $units);
 
     $productData = array_merge([
         "id" => (string)$product["id"],

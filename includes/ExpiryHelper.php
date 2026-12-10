@@ -152,9 +152,19 @@ class ExpiryHelper {
      *   shelf_life_used_pct:?float
      * }
      */
-    public static function compute(?string $mfgDate, ?string $expiryDate, ?DateTimeImmutable $today = null): array {
+    public static function compute(?string $mfgDate, ?string $expiryDate, ?DateTimeImmutable $today = null, ?int $units = null): array {
         $mfg = ($mfgDate !== null && trim($mfgDate) !== '') ? trim($mfgDate) : null;
         $exp = ($expiryDate !== null && trim($expiryDate) !== '') ? trim($expiryDate) : null;
+
+        if ($units !== null && $units <= 0) {
+            return [
+                'mfg_date' => $mfg,
+                'expiry_date' => $exp,
+                'days_to_expiry' => null,
+                'expiry_status' => 'none',
+                'shelf_life_used_pct' => null,
+            ];
+        }
 
         if ($exp === null) {
             return [

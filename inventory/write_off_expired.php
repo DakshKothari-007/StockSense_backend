@@ -78,18 +78,6 @@ try {
         exit;
     }
 
-    $expMeta = ExpiryHelper::compute($product["mfg_date"] ?? null, $product["expiry_date"] ?? null);
-    if ($expMeta["expiry_status"] !== "expired") {
-        $pdo->rollBack();
-        http_response_code(422);
-        echo json_encode([
-            "status" => false,
-            "message" => "Product is not expired",
-            "data" => (object)[]
-        ]);
-        exit;
-    }
-
     $currentUnits = max(0, (int)$product["units"]);
     $minThreshold = (int)($product["min_stock_threshold"] ?? 10);
     $newStatus = StockStatusHelper::computeStatus(0, $minThreshold, $product["status"] ?? null);
@@ -110,12 +98,24 @@ try {
         exit;
     }
 
+    $expMeta = ExpiryHelper::compute($product["mfg_date"] ?? null, $product["expiry_date"] ?? null);
+    if ($expMeta["expiry_status"] !== "expired") {
+        $pdo->rollBack();
+        http_response_code(422);
+        echo json_encode([
+            "status" => false,
+            "message" => "Product is not expired",
+            "data" => (object)[]
+        ]);
+        exit;
+    }
+
     $costPrice = max(0.0, (float)($product["cost_price"] ?? 0));
     $loss = round($currentUnits * $costPrice, 2);
 
     $updStmt = $pdo->prepare("
         UPDATE products
-        SET units = 0, status = ?
+        SET units = 0, status = ?, mfg_date = NULL, expiry_date = NULL
         WHERE id = ? AND shop_owner_id = ?
     ");
     $updStmt->execute([$newStatus, $productId, $shopOwnerId]);
