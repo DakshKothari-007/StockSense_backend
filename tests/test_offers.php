@@ -104,11 +104,13 @@ try {
     // #20 Shop B item
     $rootPdo->exec("INSERT INTO products (id, shop_owner_id, name, sku, category, price, cost_price, units, min_stock_threshold, mfg_date, expiry_date, status) VALUES
         (10, 101, 'Bread', 'BRD-10', 'Bakery', 100.00, 60.00, 40, 5, '{$mfg}', '{$exp10}', 'In stock'),
-        (11, 101, 'Thin Milk', 'MLK-11', 'Dairy', 100.00, 96.00, 20, 5, '{$mfg}', '{$exp5}', 'In stock'),
+        (11, 101, 'Thin Milk', 'MLK-11', 'Dairy', 100.00, 93.00, 20, 5, '{$mfg}', '{$exp5}', 'In stock'),
         (12, 101, 'Rice', 'RIC-12', 'Grains', 80.00, 50.00, 15, 5, NULL, NULL, 'In stock'),
         (13, 101, 'Zero Butter', 'BTR-13', 'Dairy', 60.00, 40.00, 0, 5, '{$mfg}', '{$exp5}', 'Out of stock'),
         (14, 101, 'Old Curd', 'CRD-14', 'Dairy', 50.00, 30.00, 5, 5, '{$mfg}', '{$expPast}', 'In stock'),
         (15, 101, 'Cake', 'CAK-15', 'Bakery', 200.00, 120.00, 10, 2, '{$mfg}', '{$exp5}', 'In stock'),
+        (16, 101, 'Butter Equal', 'BTR-16', 'Dairy', 55.00, 55.00, 15, 2, '{$mfg}', '{$exp5}', 'In stock'),
+        (17, 101, 'Butter OneBelow', 'BTR-17', 'Dairy', 55.00, 54.00, 15, 2, '{$mfg}', '{$exp5}', 'In stock'),
         (20, 102, 'Shop B Item', 'SHB-20', 'General', 50.00, 30.00, 10, 2, '{$mfg}', '{$exp5}', 'In stock')
     ");
 
@@ -160,12 +162,24 @@ try {
     $startDup = httpReq('POST', "{$baseUrl}/offers/start.php", ['product_id' => 10, 'plan_type' => 'gentle'], $ownerATok);
     check('Second start on same product rejected (409)', $startDup['code'] === 409, $startDup['body']);
 
-    // Thin margin (#11): cost 96, price 100 -> offer price never < 96
+    // Thin margin (#11): cost 93, price 100 -> peak capped at 2%, offer_price=98 >= 93, effective pct=2
     $startThin = httpReq('POST', "{$baseUrl}/offers/start.php", ['product_id' => 11, 'plan_type' => 'aggressive'], $ownerATok);
     $offer11 = $startThin['json']['data']['offer'] ?? [];
-    check('Thin margin offer price never goes below cost (96)',
-        $startThin['code'] === 201 && (float)($offer11['offer_price'] ?? 0) >= 96.0,
+    check('Thin margin offer price never goes below cost (98 >= 93) and reports effective pct=2',
+        $startThin['code'] === 201 && (float)($offer11['offer_price'] ?? 0) === 98.0 && (int)($offer11['pct'] ?? 0) === 2,
         $startThin['body']
+    );
+
+    // Zero-margin products (#16 cost=price=55, #17 cost=54 price=55) rejected with no_margin
+    $startEq = httpReq('POST', "{$baseUrl}/offers/start.php", ['product_id' => 16, 'plan_type' => 'balanced'], $ownerATok);
+    $startOne = httpReq('POST', "{$baseUrl}/offers/start.php", ['product_id' => 17, 'plan_type' => 'balanced'], $ownerATok);
+    check('Zero-margin (cost=price) rejected with 422 no_margin',
+        $startEq['code'] === 422 && ($startEq['json']['error_code'] ?? '') === 'no_margin',
+        $startEq['body']
+    );
+    check('Near-zero margin (cost=price-1) rejected with 422 no_margin',
+        $startOne['code'] === 422 && ($startOne['json']['error_code'] ?? '') === 'no_margin',
+        $startOne['body']
     );
 
     // 4. Read endpoints show active_offer (owner + staff)
@@ -183,10 +197,21 @@ try {
     $epRes = httpReq('GET', "{$baseUrl}/inventory/expiry_plan.php?ai=0", null, $ownerATok);
     $epItems = $epRes['json']['data']['items'] ?? [];
     $epBread = null;
+    $epButterEq = null;
     foreach ($epItems as $epi) {
         if ((int)($epi['product_id'] ?? 0) === 10) $epBread = $epi;
+        if ((int)($epi['product_id'] ?? 0) === 16) $epButterEq = $epi;
     }
-    check('expiry_plan.php includes active_offer on Bread', $epBread !== null && !empty($epBread['active_offer']['offer_id']));
+    check('expiry_plan.php includes active_offer and offer_possible=true on Bread',
+        $epBread !== null && !empty($epBread['active_offer']['offer_id']) && !empty($epBread['offer_possible'])
+    );
+    check('expiry_plan.php sets offer_possible=false, can_start=false, no_offer_reason when cost=price',
+        $epButterEq !== null
+        && ($epButterEq['offer_possible'] ?? true) === false
+        && ($epButterEq['plans']['balanced']['can_start'] ?? true) === false
+        && !empty($epButterEq['plans']['balanced']['no_offer_reason']),
+        json_encode($epButterEq)
+    );
 
     $actOwnerA = httpReq('GET', "{$baseUrl}/offers/active.php", null, $ownerATok);
     $actOwnerB = httpReq('GET', "{$baseUrl}/offers/active.php", null, $ownerBTok);
