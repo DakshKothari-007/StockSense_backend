@@ -23,6 +23,7 @@ if ($_SERVER["REQUEST_METHOD"] !== "GET") {
 require_once __DIR__ . "/auth_helper.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
 require_once __DIR__ . "/../includes/ExpiryHelper.php";
+require_once __DIR__ . "/../includes/OfferHelper.php";
 $owner = authenticateShopOwner($pdo);
 $shopOwnerId = (int)$owner["id"];
 
@@ -123,6 +124,7 @@ try {
         $statusColorHex = StockStatusHelper::statusColorHex($status);
 
         $expiryMeta = ExpiryHelper::compute($row["mfg_date"] ?? null, $row["expiry_date"] ?? null, null, $units);
+        $activeOffer = OfferHelper::activeOfferFor($pdo, $shopOwnerId, $row);
 
         $item = array_merge([
             "id" => (string)$row["id"],
@@ -141,6 +143,7 @@ try {
             "statusColorHex" => $statusColorHex,
             "iconType" => (int)$row["icon_type"],
             "icon_key" => $row["icon_key"],
+            "active_offer" => $activeOffer,
             "created_at" => $row["created_at"],
             "updated_at" => $row["updated_at"]
         ], $expiryMeta);

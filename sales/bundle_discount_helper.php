@@ -143,3 +143,26 @@ function calculate_bundle_discounts_for_items(
         "applied_offers" => $appliedOffers
     ];
 }
+
+/**
+ * Caps bundle_discount when at least one bill line has an active expiry offer,
+ * so total_amount never drops below total cost_price * quantity.
+ */
+function cap_bundle_discount_by_cost(array $discountCalc, float $totalCost, bool $hasExpiryOffer): array {
+    if (!$hasExpiryOffer) {
+        return $discountCalc;
+    }
+    $subtotal = (float)($discountCalc["subtotal"] ?? 0.0);
+    $bundleDiscount = (float)($discountCalc["bundle_discount"] ?? 0.0);
+    $totalAmount = (float)($discountCalc["total_amount"] ?? 0.0);
+    $totalCost = round(max(0.0, $totalCost), 2);
+
+    if ($bundleDiscount > 0.0 && $totalAmount < $totalCost) {
+        $maxAllowedDiscount = max(0.0, round($subtotal - $totalCost, 2));
+        $bundleDiscount = min($bundleDiscount, $maxAllowedDiscount);
+        $totalAmount = round($subtotal - $bundleDiscount, 2);
+        $discountCalc["bundle_discount"] = $bundleDiscount;
+        $discountCalc["total_amount"] = $totalAmount;
+    }
+    return $discountCalc;
+}

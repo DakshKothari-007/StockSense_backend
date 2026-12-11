@@ -35,6 +35,7 @@ require_once __DIR__ . "/ColumnMatcher.php";
 require_once __DIR__ . "/../settings/settings_helper.php";
 require_once __DIR__ . "/../includes/IconClassifier.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
+require_once __DIR__ . "/../includes/OfferHelper.php";
 require_once __DIR__ . "/../includes/ExpiryHelper.php";
 
 $owner = authenticateShopOwner($pdo);
@@ -645,6 +646,9 @@ try {
             ]);
             $productsUpdated++;
             $affectedProductIds[] = (int)$existing['id'];
+            if ($updateExpiry !== ($existing['expiry_date'] ?? null)) {
+                OfferHelper::completeActiveOffersForProduct($pdo, $ownerId, (int)$existing['id']);
+            }
         } else {
             $finalIconKey = $skuToIconKey[$item['sku']] ?? null;
             $insertStmt->execute([

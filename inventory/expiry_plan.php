@@ -25,6 +25,7 @@ date_default_timezone_set('Asia/Kolkata');
 require_once __DIR__ . "/auth_helper.php";
 require_once __DIR__ . "/../includes/ExpiryPlanner.php";
 require_once __DIR__ . "/../includes/AiOfferAdvisor.php";
+require_once __DIR__ . "/../includes/OfferHelper.php";
 
 $owner = authenticateShopOwner($pdo);
 requireOwner($owner);
@@ -51,6 +52,10 @@ try {
         }
 
         $advice = AiOfferAdvisor::choosePlan($pdo, $shopOwnerId, $planData, $lang, $allowAi);
+        $pRowStmt = $pdo->prepare("SELECT id, price, cost_price, units, expiry_date FROM products WHERE id = ? AND shop_owner_id = ? LIMIT 1");
+        $pRowStmt->execute([$productId, $shopOwnerId]);
+        $pRow = $pRowStmt->fetch(PDO::FETCH_ASSOC);
+        $singleActiveOffer = $pRow ? OfferHelper::activeOfferFor($pdo, $shopOwnerId, $pRow) : null;
 
         http_response_code(200);
         echo json_encode([
@@ -58,6 +63,7 @@ try {
             "message" => "Expiry offer plan generated successfully.",
             "data" => [
                 "facts" => $planData["facts"],
+                "active_offer" => $singleActiveOffer,
                 "status" => $planData["status"],
                 "action" => $planData["action"],
                 "note" => $planData["note"],
@@ -68,6 +74,7 @@ try {
                 "loss" => $planData["loss"],
                 "margin_pct" => $planData["margin_pct"],
                 "margin_cap_pct" => $planData["margin_cap_pct"],
+                "offer_possible" => !empty($planData["offer_possible"]),
                 "plans" => $planData["plans"],
                 "chosen_plan" => $advice["chosen_plan"],
                 "reason" => $advice["reason"],
@@ -89,6 +96,18 @@ try {
 
     $batchResult = AiOfferAdvisor::choosePlansBatch($pdo, $shopOwnerId, $offerPlans, $lang, $allowAi);
     $adviceById = $batchResult["advice_by_id"];
+
+    $activeOffersByPid = [];
+    foreach (OfferHelper::activeOffersForShop($pdo, $shopOwnerId) as $ao) {
+        $activeOffersByPid[(int)$ao["product_id"]] = [
+            "offer_id" => $ao["offer_id"],
+            "plan_type" => $ao["plan_type"],
+            "pct" => $ao["pct"],
+            "offer_price" => $ao["offer_price"],
+            "original_price" => $ao["original_price"],
+            "ends_on" => $ao["ends_on"],
+        ];
+    }
 
     $items = [];
     foreach ($offerPlans as $planData) {
@@ -132,6 +151,10 @@ try {
                 "key" => $pKey,
                 "label" => $pObj["label"],
                 "peak_discount_pct" => $pObj["peak_discount_pct"],
+                "end_price" => $pObj["end_price"] ?? null,
+                "effective_pct" => $pObj["effective_pct"] ?? 0,
+                "can_start" => !empty($pObj["can_start"]),
+                "no_offer_reason" => $pObj["no_offer_reason"] ?? null,
                 "rows" => $formatRows($pObj["rows"] ?? []),
             ];
         }
@@ -158,6 +181,8 @@ try {
             "pair_product_name" => $advice["pair_product_name"] ?? null,
             "margin_note" => $marginNote,
             "source" => $advice["source"],
+            "offer_possible" => !empty($planData["offer_possible"]),
+            "active_offer" => $activeOffersByPid[$pid] ?? null,
         ];
     }
 

@@ -135,6 +135,9 @@ try {
                 si.product_id,
                 si.quantity,
                 si.unit_price,
+                si.original_price,
+                si.offer_discount_pct,
+                si.offer_id,
                 si.line_total,
                 COALESCE(p.name, 'Unknown Product') AS product_name,
                 COALESCE(p.sku, '') AS sku,
@@ -154,6 +157,9 @@ try {
                 "category" => $row["category"],
                 "quantity" => (int)$row["quantity"],
                 "unit_price" => (float)$row["unit_price"],
+                "original_price" => $row["original_price"] !== null ? (float)$row["original_price"] : null,
+                "offer_discount_pct" => $row["offer_discount_pct"] !== null ? (float)$row["offer_discount_pct"] : null,
+                "offer_id" => $row["offer_id"] !== null ? (int)$row["offer_id"] : null,
                 "line_total" => (float)$row["line_total"]
             ];
         }

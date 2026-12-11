@@ -89,6 +89,14 @@ try {
     if ($migExit !== 0) {
         throw new RuntimeException("Migration 14 failed on test DB: " . implode("\n", $migOut));
     }
+    exec("set STOCKSENSE_DB_NAME={$testDb}&& \"{$phpBin}\" \"{$backendDir}/migrations/16_create_product_offers.php\" 2>&1", $migOut, $migExit);
+    if ($migExit !== 0) {
+        throw new RuntimeException("Migration 16 failed on test DB: " . implode("\n", $migOut));
+    }
+    exec("set STOCKSENSE_DB_NAME={$testDb}&& \"{$phpBin}\" \"{$backendDir}/migrations/17_add_offer_columns_to_sales_items.php\" 2>&1", $migOut, $migExit);
+    if ($migExit !== 0) {
+        throw new RuntimeException("Migration 17 failed on test DB: " . implode("\n", $migOut));
+    }
 
     // 2. Start isolated PHP built-in server pointing to STOCKSENSE_DB_NAME=$testDb
     $cmd = "set STOCKSENSE_DB_NAME={$testDb}&& \"{$phpBin}\" -S 127.0.0.1:{$port} -t \"{$backendDir}\"";
@@ -243,6 +251,9 @@ try {
         ['POST', '/notifications/unregister_device.php', []],
         ['POST', '/offers/end.php', []],
         ['GET', '/offers/list.php', null],
+        ['POST', '/offers/start.php', []],
+        ['POST', '/offers/stop.php', []],
+        ['GET', '/offers/active.php', null],
         ['POST', '/reorder/cancel.php', ['order_id' => $poAId]],
         ['POST', '/reorder/create_order.php', []],
         ['POST', '/reorder/delete.php', ['order_id' => $poAId]],

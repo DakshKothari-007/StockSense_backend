@@ -310,15 +310,36 @@ class ExpiryPlanner {
             'aggressive' => 20,
         ];
 
+        $fmtNum = function (float $v): string {
+            $s = number_format($v, 2, '.', '');
+            return rtrim(rtrim($s, '0'), '.');
+        };
+
         $plans = [];
+        $offerPossible = false;
         foreach ($basePeaks as $planKey => $basePeak) {
             $peak = max(0, min($basePeak, $marginCap));
             $rows = self::buildPlanRows($todayDt, $daysToExpiry, $peak, $price, $costPrice, $hasCost);
+            $rowPrices = array_map(static fn(array $r): float => round((float)($r['offer_price'] ?? $price), 2), $rows);
+            $endPrice = !empty($rowPrices) ? min($rowPrices) : round($price, 2);
+            $effectivePct = ($price > 0.0) ? (int)round((($price - $endPrice) / $price) * 100.0) : 0;
+            $canStart = ($price > 0.0 && $endPrice < round($price, 2));
+            if ($canStart) {
+                $offerPossible = true;
+            }
+            $noOfferReason = $canStart
+                ? null
+                : ("No margin: cost ₹" . $fmtNum($costPrice) . " is at or near the selling price ₹" . $fmtNum($price));
+
             $plans[$planKey] = [
                 'key' => $planKey,
                 'label' => ucfirst($planKey),
                 'base_peak_pct' => $basePeak,
                 'peak_discount_pct' => $peak,
+                'end_price' => $endPrice,
+                'effective_pct' => $effectivePct,
+                'can_start' => $canStart,
+                'no_offer_reason' => $noOfferReason,
                 'was_clamped' => ($hasCost && $peak < $basePeak),
                 'stop_selling_date' => $expMeta['expiry_date'],
                 'stop_selling_label' => 'Stop selling',
@@ -350,11 +371,12 @@ class ExpiryPlanner {
             'rule_choice' => $ruleChoice,
             'pair_candidates' => $pairCandidates,
             'plans' => $plans,
+            'offer_possible' => $offerPossible,
             'needs_ai' => true,
         ];
     }
 
-    private static function buildPlanRows(
+    public static function buildPlanRows(
         DateTimeImmutable $todayDt,
         int $daysToExpiry,
         int $peak,

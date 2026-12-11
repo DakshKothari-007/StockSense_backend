@@ -4,6 +4,7 @@ require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../settings/settings_helper.php";
 require_once __DIR__ . "/../includes/ExpiryHelper.php";
 require_once __DIR__ . "/../includes/PushNotifier.php";
+require_once __DIR__ . "/../includes/OfferHelper.php";
 
 date_default_timezone_set('Asia/Kolkata');
 
@@ -118,6 +119,27 @@ function get_shop_notifications(PDO $pdo, int $shopOwnerId, array $options = [])
         }
     } catch (Throwable $e) {
         // Ignore if mfg_date/expiry_date columns are not migrated yet
+    }
+
+    // -------------------------------------------------------------
+    // 0b. DAILY ACTIVE PRODUCT OFFERS NOTIFICATION (once per day per shop)
+    // -------------------------------------------------------------
+    try {
+        $activeOffers = OfferHelper::activeOffersForShop($pdo, $shopOwnerId);
+        if (!empty($activeOffers)) {
+            $offerBody = OfferHelper::formatDailyOffersMessage($activeOffers);
+            $notifications[] = [
+                'key' => "offer:daily:{$currentDate}",
+                'type' => 'offer',
+                'title' => "Today's offers",
+                'body' => $offerBody,
+                'numbers_used' => ['count' => count($activeOffers)],
+                'created_for_date' => $currentDate,
+                'priority' => 1
+            ];
+        }
+    } catch (Throwable $e) {
+        // Ignore if product_offers table is not migrated yet
     }
 
     // -------------------------------------------------------------

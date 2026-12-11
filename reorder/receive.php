@@ -26,6 +26,7 @@ require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../inventory/auth_helper.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
 require_once __DIR__ . "/../includes/ExpiryHelper.php";
+require_once __DIR__ . "/../includes/OfferHelper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
@@ -200,6 +201,10 @@ try {
 
         $updateStockStmt->execute([$qty, $pid, $shopOwnerId]);
         $receivedProductIds[] = $pid;
+
+        if ($effExp !== ($it["expiry_date"] ?? null)) {
+            OfferHelper::completeActiveOffersForProduct($pdo, $shopOwnerId, $pid);
+        }
 
         $expiryMeta = ExpiryHelper::compute($effMfg, $effExp, null, $newUnits);
         $updatedStockList[] = array_merge([

@@ -25,6 +25,7 @@ date_default_timezone_set('Asia/Kolkata');
 require_once __DIR__ . "/auth_helper.php";
 require_once __DIR__ . "/../includes/ExpiryHelper.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
+require_once __DIR__ . "/../includes/OfferHelper.php";
 
 $owner = authenticateShopOwner($pdo);
 requireOwner($owner);
@@ -119,6 +120,8 @@ try {
         WHERE id = ? AND shop_owner_id = ?
     ");
     $updStmt->execute([$newStatus, $productId, $shopOwnerId]);
+
+    OfferHelper::completeActiveOffersForProduct($pdo, $shopOwnerId, $productId);
 
     $insStmt = $pdo->prepare("
         INSERT INTO stock_write_offs (shop_owner_id, product_id, units, cost_value, reason)

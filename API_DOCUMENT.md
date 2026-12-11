@@ -2287,3 +2287,30 @@ Allows a staff member to send a low-stock reorder request to their shop owner. A
     }
   }
   ```
+
+## Product Offer Plans (`product_offers`)
+
+Owner-started daily discount schedules for products with an expiry date (`Asia/Kolkata`).
+
+### `POST offers/start.php` (Owner-Only — `403` for Staff)
+Starts an offer plan (`gentle`, `balanced`, or `aggressive`) for a product using `ExpiryPlanner` rules from today until `expiry_date - 1 day` (or today when expiring today). Stores daily discount percentages in `product_offers` and computes `offer_price` at read/billing time (`round(price * (1 - pct/100))`, never below `cost_price`).
+- **Body**: `{ "product_id": 10, "plan_type": "balanced" }`
+- **Rejects**: missing/other-shop product (`404`), no expiry date / expired / `units <= 0` (`422`), already active offer (`409`).
+- **Response 201**: `{ "status": true, "message": "Offer plan started.", "data": { "offer": { "offer_id", "product_id", "plan_type", "start_date", "end_date", "ends_on", "pct", "offer_price", "original_price", "status", "schedule": [{ "date", "pct" }] } } }`
+
+### `POST offers/stop.php` (Owner-Only — `403` for Staff)
+Stops the product's active offer (`status = 'stopped'`, `stopped_at = NOW()`).
+- **Body**: `{ "product_id": 10 }`
+
+### `GET offers/active.php` (Owner-Only — `403` for Staff)
+Lists the shop's currently valid active offers with today's `pct` and `offer_price`.
+
+### Billing & Read Integration
+- **`sales/create.php` & `sales/list.php`**: When a product has a valid active offer (`status='active'`, today in `start_date..end_date`, `units > 0`, `expiry_date >= today`, and `offer.end_date` matches `expiry_date - 1 day`), billing automatically charges `offer_price` in `sales_items.unit_price` and records `original_price`, `offer_discount_pct`, and `offer_id`. Totals and bundle discounts use the charged price.
+- **`inventory/get_products.php`, `inventory/get_product_detail.php`, `inventory/expiry_plan.php`**: Include `active_offer: { offer_id, plan_type, pct, offer_price, original_price, ends_on } | null` (visible to staff on `get_products` and `get_product_detail`).
+- **Cleanup Hooks**: `inventory/write_off_expired.php` and expiry-date changes in `reorder/receive.php`, `inventory/update_product.php`, and `import/execute.php` mark active offers `completed`.
+
+### Daily Offer Notification (`cron/daily_offers.php`)
+- **Schedule**: Daily at 8:00 AM IST (`cron/run_daily_offers.bat`; Linux: `0 8 * * * php /path/cron/daily_offers.php`).
+- **CLI Flags**: `--test=1`, `--owner_id=ID`, `--force=1`.
+- **Behaviour**: Emits an in-app notification (`type: "offer"`, `key: "offer:daily:YYYY-MM-DD"`) and push notification (`"Today's offers: Bread 10% off ₹41, ..."` up to 5 items + `"and N more"`), deduped once per shop per day.

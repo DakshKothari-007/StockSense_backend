@@ -24,6 +24,7 @@ require_once __DIR__ . "/auth_helper.php";
 require_once __DIR__ . "/../includes/IconClassifier.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
 require_once __DIR__ . "/../includes/ExpiryHelper.php";
+require_once __DIR__ . "/../includes/OfferHelper.php";
 $owner = authenticateShopOwner($pdo);
 requireOwner($owner);
 $shopOwnerId = (int)$owner["id"];
@@ -274,6 +275,9 @@ try {
     $fetchStmt = $pdo->prepare("SELECT id, name, sku, category, description, price, cost_price, units, min_stock_threshold, mfg_date, expiry_date, status, icon_type, icon_key, updated_at FROM products WHERE id = ?");
     $fetchStmt->execute([$targetId]);
     $updated = $fetchStmt->fetch(PDO::FETCH_ASSOC);
+    if (($updated["expiry_date"] ?? null) !== ($existing["expiry_date"] ?? null)) {
+        OfferHelper::completeActiveOffersForProduct($pdo, $shopOwnerId, $targetId);
+    }
     $expiryMeta = ExpiryHelper::compute($updated["mfg_date"] ?? null, $updated["expiry_date"] ?? null, null, (int)$updated["units"]);
 
     http_response_code(200);

@@ -107,9 +107,9 @@ class PushNotifier {
                 }
             }
 
-            // expiry push (urgent and expired alerts)
-            elseif ($type === 'expiry') {
-                // Allowed once per day per shop per bucket via push_log dedupe
+            // expiry and daily offer pushes
+            elseif ($type === 'expiry' || $type === 'offer') {
+                // Allowed once per day per shop via push_log dedupe
             }
 
             else {

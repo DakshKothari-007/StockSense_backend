@@ -27,6 +27,7 @@ require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../inventory/auth_helper.php";
 require_once __DIR__ . "/bundle_discount_helper.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
+require_once __DIR__ . "/../includes/OfferHelper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
@@ -176,15 +177,17 @@ try {
     $processedItems = [];
     $qtyByProductId = [];
     $priceByProductId = [];
+    $totalCost = 0.00;
+    $hasExpiryOffer = false;
     $totalAmount = 0.00;
 
     foreach ($mergedItems as $item) {
         // Resolve product
         if ($item["product_id"] > 0) {
-            $pStmt = $pdo->prepare("SELECT id, name, sku, price, units FROM products WHERE id = ? AND shop_owner_id = ? LIMIT 1");
+            $pStmt = $pdo->prepare("SELECT id, name, sku, price, cost_price, units, expiry_date FROM products WHERE id = ? AND shop_owner_id = ? LIMIT 1");
             $pStmt->execute([$item["product_id"], $shopOwnerId]);
         } else {
-            $pStmt = $pdo->prepare("SELECT id, name, sku, price, units FROM products WHERE sku = ? AND shop_owner_id = ? LIMIT 1");
+            $pStmt = $pdo->prepare("SELECT id, name, sku, price, cost_price, units, expiry_date FROM products WHERE sku = ? AND shop_owner_id = ? LIMIT 1");
             $pStmt->execute([$item["sku"], $shopOwnerId]);
         }
 
@@ -204,8 +207,23 @@ try {
         $prodId = (int)$product["id"];
         $qty = $item["quantity"];
 
-        // Rule 1: Ignore client unit_price, use products.price from DB
-        $unitPrice = round((float)$product["price"], 2);
+        // Rule 1: Ignore client unit_price, use products.price from DB (or active product offer price)
+        $dbPrice = round((float)$product["price"], 2);
+        $activeOffer = OfferHelper::activeOfferFor($pdo, $shopOwnerId, $product);
+        if ($activeOffer !== null && (float)$activeOffer["offer_price"] < $dbPrice) {
+            $unitPrice = (float)$activeOffer["offer_price"];
+            $originalPrice = $dbPrice;
+            $offerDiscountPct = (float)$activeOffer["pct"];
+            $offerId = (int)$activeOffer["offer_id"];
+            $hasExpiryOffer = true;
+        } else {
+            $unitPrice = $dbPrice;
+            $originalPrice = null;
+            $offerDiscountPct = null;
+            $offerId = null;
+        }
+        $lineCost = max(0.0, (float)($product["cost_price"] ?? 0.0));
+        $totalCost += round($qty * $lineCost, 2);
         $lineTotal = round($qty * $unitPrice, 2);
         $totalAmount += $lineTotal;
 
@@ -245,6 +263,9 @@ try {
             "sku" => $product["sku"],
             "quantity" => $qty,
             "unit_price" => $unitPrice,
+            "original_price" => $originalPrice,
+            "offer_discount_pct" => $offerDiscountPct,
+            "offer_id" => $offerId,
             "line_total" => $lineTotal
         ];
     }
@@ -258,6 +279,7 @@ try {
         $priceByProductId,
         $removedOfferIds
     );
+    $discountCalc = cap_bundle_discount_by_cost($discountCalc, $totalCost, $hasExpiryOffer);
     $subtotal = $discountCalc["subtotal"];
     $bundleDiscount = $discountCalc["bundle_discount"];
     $totalAmount = $discountCalc["total_amount"];
@@ -296,11 +318,20 @@ try {
 
     // 8. Insert into sales_items
     $insertItem = $pdo->prepare("
-        INSERT INTO sales_items (sale_id, product_id, quantity, unit_price, line_total)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO sales_items (sale_id, product_id, quantity, unit_price, original_price, offer_discount_pct, offer_id, line_total)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ");
     foreach ($processedItems as $pi) {
-        $insertItem->execute([$saleId, $pi["product_id"], $pi["quantity"], $pi["unit_price"], $pi["line_total"]]);
+        $insertItem->execute([
+            $saleId,
+            $pi["product_id"],
+            $pi["quantity"],
+            $pi["unit_price"],
+            $pi["original_price"],
+            $pi["offer_discount_pct"],
+            $pi["offer_id"],
+            $pi["line_total"]
+        ]);
     }
 
     $pdo->commit();

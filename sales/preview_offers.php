@@ -25,6 +25,7 @@ date_default_timezone_set('Asia/Kolkata');
 require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../inventory/auth_helper.php";
 require_once __DIR__ . "/bundle_discount_helper.php";
+require_once __DIR__ . "/../includes/OfferHelper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
@@ -84,6 +85,8 @@ try {
 
     $qtyByProductId = [];
     $priceByProductId = [];
+    $totalCost = 0.0;
+    $hasExpiryOffer = false;
 
     foreach ($rawItems as $idx => $item) {
         if (!is_array($item)) {
@@ -103,10 +106,10 @@ try {
         }
 
         if ($productId > 0) {
-            $pStmt = $pdo->prepare("SELECT id, price FROM products WHERE id = ? AND shop_owner_id = ? LIMIT 1");
+            $pStmt = $pdo->prepare("SELECT id, price, cost_price, units, expiry_date FROM products WHERE id = ? AND shop_owner_id = ? LIMIT 1");
             $pStmt->execute([$productId, $shopOwnerId]);
         } else {
-            $pStmt = $pdo->prepare("SELECT id, price FROM products WHERE sku = ? AND shop_owner_id = ? LIMIT 1");
+            $pStmt = $pdo->prepare("SELECT id, price, cost_price, units, expiry_date FROM products WHERE sku = ? AND shop_owner_id = ? LIMIT 1");
             $pStmt->execute([$sku, $shopOwnerId]);
         }
         $product = $pStmt->fetch(PDO::FETCH_ASSOC);
@@ -116,10 +119,20 @@ try {
 
         $pid = (int)$product["id"];
         $qtyByProductId[$pid] = ($qtyByProductId[$pid] ?? 0) + $qty;
-        $priceByProductId[$pid] = round((float)$product["price"], 2);
+        $lineCost = max(0.0, (float)($product["cost_price"] ?? 0.0));
+        $totalCost += round($qty * $lineCost, 2);
+        $dbPrice = round((float)$product["price"], 2);
+        $activeOffer = OfferHelper::activeOfferFor($pdo, $shopOwnerId, $product);
+        if ($activeOffer !== null && (float)$activeOffer["offer_price"] < $dbPrice) {
+            $hasExpiryOffer = true;
+            $priceByProductId[$pid] = (float)$activeOffer["offer_price"];
+        } else {
+            $priceByProductId[$pid] = $dbPrice;
+        }
     }
 
     $calc = calculate_bundle_discounts_for_items($pdo, $shopOwnerId, $qtyByProductId, $priceByProductId, $removedOfferIds);
+    $calc = cap_bundle_discount_by_cost($calc, $totalCost, $hasExpiryOffer);
 
     http_response_code(200);
     echo json_encode([

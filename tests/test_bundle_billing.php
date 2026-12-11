@@ -216,7 +216,8 @@ try {
     );
 
     // (j): Old bill BO1 still has its 20.00 discount and 240.00 total
-    $oldBillRow = $pdo->query("SELECT total_amount, bundle_discount FROM sales WHERE shop_owner_id = {$shopAId} AND bill_no = 'BO1-{$uniq}'")->fetch(PDO::FETCH_ASSOC);
+    $saleWithOfferId = (int)($saleWithOffer['json']['data']['sale_id'] ?? 0);
+    $oldBillRow = $pdo->query("SELECT total_amount, bundle_discount FROM sales WHERE shop_owner_id = {$shopAId} AND id = {$saleWithOfferId}")->fetch(PDO::FETCH_ASSOC);
     assertBillTest(
         $oldBillRow && abs((float)$oldBillRow['total_amount'] - 240.0) < 0.01 && abs((float)$oldBillRow['bundle_discount'] - 20.0) < 0.01,
         "(j) Previous discounted bill BO1 keeps total=240.00 and bundle_discount=20.00 after offer ended"
