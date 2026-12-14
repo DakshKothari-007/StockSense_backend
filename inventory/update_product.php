@@ -25,6 +25,7 @@ require_once __DIR__ . "/../includes/IconClassifier.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
 require_once __DIR__ . "/../includes/ExpiryHelper.php";
 require_once __DIR__ . "/../includes/OfferHelper.php";
+require_once __DIR__ . "/../includes/BatchHelper.php";
 $owner = authenticateShopOwner($pdo);
 requireOwner($owner);
 $shopOwnerId = (int)$owner["id"];
@@ -211,13 +212,16 @@ try {
     $hasExpiryDate = array_key_exists("expiry_date", $data);
     $warnings = [];
     $prevUnits = (int)($existing["units"] ?? 0);
+    $delta = $effectiveUnits - $prevUnits;
+    $dateValidation = null;
 
     if ($hasMfgDate || $hasExpiryDate) {
+        $isAddingBatchWithDates = ($unitsChanged && $delta > 0);
         $dateValidation = ExpiryHelper::validateDates(
             $data["mfg_date"] ?? null,
             $data["expiry_date"] ?? null,
-            $existing["mfg_date"] ?? null,
-            $existing["expiry_date"] ?? null,
+            $isAddingBatchWithDates ? null : ($existing["mfg_date"] ?? null),
+            $isAddingBatchWithDates ? null : ($existing["expiry_date"] ?? null),
             $hasMfgDate,
             $hasExpiryDate
         );
@@ -230,21 +234,24 @@ try {
             ]);
             exit;
         }
-        if ($hasMfgDate) {
-            $fields[] = "mfg_date = ?";
-            $params[] = $dateValidation["mfg_date"];
+        if (!$isAddingBatchWithDates) {
+            if ($hasMfgDate) {
+                $fields[] = "mfg_date = ?";
+                $params[] = $dateValidation["mfg_date"];
+            }
+            if ($hasExpiryDate) {
+                $fields[] = "expiry_date = ?";
+                $params[] = $dateValidation["expiry_date"];
+            }
         }
-        if ($hasExpiryDate) {
-            $fields[] = "expiry_date = ?";
-            $params[] = $dateValidation["expiry_date"];
-        }
-    } elseif ($unitsChanged && $effectiveUnits > $prevUnits) {
+    } elseif ($unitsChanged && $delta > 0) {
         if ($prevUnits <= 0) {
             $fields[] = "mfg_date = NULL";
             $fields[] = "expiry_date = NULL";
         } else {
+            $expiredBatches = BatchHelper::expiredBatches($pdo, $shopOwnerId, $targetId);
             $oldExpMeta = ExpiryHelper::compute($existing["mfg_date"] ?? null, $existing["expiry_date"] ?? null);
-            if ($oldExpMeta["expiry_status"] === "expired") {
+            if (!empty($expiredBatches) || $oldExpMeta["expiry_status"] === "expired") {
                 $warnings[] = [
                     "product_id" => $targetId,
                     "name" => $data["name"] ?? $existing["name"],
@@ -267,9 +274,52 @@ try {
     $params[] = $targetId;
     $params[] = $shopOwnerId;
 
+    $pdo->beginTransaction();
+
     $sql = "UPDATE products SET " . implode(", ", $fields) . " WHERE id = ? AND shop_owner_id = ?";
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
+
+    if ($unitsChanged && $delta < 0) {
+        BatchHelper::reduceManual($pdo, $shopOwnerId, $targetId, abs($delta), $effectiveUnits);
+    } elseif ($unitsChanged && $delta > 0) {
+        if (($hasMfgDate || $hasExpiryDate) && $dateValidation !== null && $dateValidation["expiry_date"] !== null) {
+            BatchHelper::addBatch($pdo, $shopOwnerId, $targetId, $delta, $dateValidation["mfg_date"], $dateValidation["expiry_date"], "manual", null);
+        } else {
+            BatchHelper::syncProduct($pdo, $shopOwnerId, $targetId);
+        }
+    } elseif (!$unitsChanged && ($hasMfgDate || $hasExpiryDate) && $dateValidation !== null) {
+        $nearest = BatchHelper::nearestBatch($pdo, $shopOwnerId, $targetId);
+        if ($nearest !== null) {
+            $newMfg = $hasMfgDate ? $dateValidation["mfg_date"] : ($nearest["mfg_date"] ?? null);
+            $newExp = $hasExpiryDate ? $dateValidation["expiry_date"] : ($nearest["expiry_date"] ?? null);
+            if ($newExp === null) {
+                $clrStmt = $pdo->prepare("UPDATE product_batches SET mfg_date = NULL, expiry_date = NULL WHERE id = ? AND shop_owner_id = ?");
+                $clrStmt->execute([(int)$nearest["id"], $shopOwnerId]);
+            } elseif ($newExp !== $nearest["expiry_date"]) {
+                $dupStmt = $pdo->prepare("SELECT id FROM product_batches WHERE shop_owner_id = ? AND product_id = ? AND expiry_date = ? AND id <> ? LIMIT 1 FOR UPDATE");
+                $dupStmt->execute([$shopOwnerId, $targetId, $newExp, (int)$nearest["id"]]);
+                $dup = $dupStmt->fetch(PDO::FETCH_ASSOC);
+                if ($dup) {
+                    $pdo->prepare("UPDATE product_batches SET units = units + ?, mfg_date = COALESCE(?, mfg_date) WHERE id = ? AND shop_owner_id = ?")
+                        ->execute([(int)$nearest["units"], $newMfg, (int)$dup["id"], $shopOwnerId]);
+                    $pdo->prepare("UPDATE product_batches SET units = 0 WHERE id = ? AND shop_owner_id = ?")
+                        ->execute([(int)$nearest["id"], $shopOwnerId]);
+                } else {
+                    $pdo->prepare("UPDATE product_batches SET mfg_date = ?, expiry_date = ? WHERE id = ? AND shop_owner_id = ?")
+                        ->execute([$newMfg, $newExp, (int)$nearest["id"], $shopOwnerId]);
+                }
+            } else {
+                $pdo->prepare("UPDATE product_batches SET mfg_date = ? WHERE id = ? AND shop_owner_id = ?")
+                    ->execute([$newMfg, (int)$nearest["id"], $shopOwnerId]);
+            }
+            BatchHelper::syncProduct($pdo, $shopOwnerId, $targetId);
+        } elseif ($effectiveUnits > 0 && $dateValidation["expiry_date"] !== null) {
+            BatchHelper::addBatch($pdo, $shopOwnerId, $targetId, $effectiveUnits, $dateValidation["mfg_date"], $dateValidation["expiry_date"], "manual", null);
+        }
+    }
+
+    $pdo->commit();
 
     // Fetch updated record
     $fetchStmt = $pdo->prepare("SELECT id, name, sku, category, description, price, cost_price, units, min_stock_threshold, mfg_date, expiry_date, status, icon_type, icon_key, updated_at FROM products WHERE id = ?");
@@ -307,7 +357,10 @@ try {
         ]
     ]);
 
-} catch (PDOException $e) {
+} catch (Throwable $e) {
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
     error_log("Failed to update product: " . $e->getMessage());
     http_response_code(500);
     echo json_encode([

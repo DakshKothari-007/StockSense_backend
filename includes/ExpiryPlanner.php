@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/ExpiryHelper.php';
+require_once __DIR__ . '/BatchHelper.php';
 
 class ExpiryPlanner {
 
@@ -97,6 +98,15 @@ class ExpiryPlanner {
         }
 
         $todayDt = $today ?? ExpiryHelper::todayInKolkata();
+        $nearest = BatchHelper::nearestBatch($pdo, $shopId, $productId);
+        $product['total_units'] = max(0, (int)($product['units'] ?? 0));
+        if ($nearest !== null) {
+            $product['batch_units'] = max(0, (int)$nearest['units']);
+            $product['mfg_date'] = $nearest['mfg_date'] ?? null;
+            $product['expiry_date'] = $nearest['expiry_date'];
+        } else {
+            $product['batch_units'] = $product['total_units'];
+        }
         $velocity = self::getProductVelocity($pdo, $shopId, $productId);
         $pairs = self::getTopPairCandidates($pdo, $shopId, $productId, $todayDt);
 
@@ -127,8 +137,12 @@ class ExpiryPlanner {
         $expiredItems = [];
         $onTrackItems = [];
 
+        $nearestUnitsMap = BatchHelper::getNearestBatchUnitsMap($pdo, $shopId);
+        $expiredUnitsMap = BatchHelper::getExpiredBatchUnitsMap($pdo, $shopId, $todayDt);
+
         foreach ($rows as $row) {
-            if ((int)$row['units'] <= 0) {
+            $totalUnits = (int)$row['units'];
+            if ($totalUnits <= 0) {
                 continue;
             }
             $pid = (int)$row['id'];
@@ -136,11 +150,16 @@ class ExpiryPlanner {
             $expMeta = ExpiryHelper::compute($row['mfg_date'] ?? null, $row['expiry_date'] ?? null, $todayDt);
 
             if ($expMeta['expiry_status'] === 'expired') {
+                $expBatchUnits = $expiredUnitsMap[$pid] ?? ($nearestUnitsMap[$pid] ?? $totalUnits);
+                $row['total_units'] = $totalUnits;
+                $row['batch_units'] = $expBatchUnits;
                 $planData = self::buildForProductArray($row, $velocity, [], $todayDt);
                 $expiredItems[] = [
                     'product_id' => $pid,
                     'name' => (string)$planData['facts']['name'],
                     'units' => (int)$planData['facts']['units'],
+                    'total_units' => $totalUnits,
+                    'batch_units' => $expBatchUnits,
                     'days_left' => (int)$planData['facts']['days_to_expiry'],
                     'expiry_status' => 'expired',
                     'loss_at_cost' => round((float)$planData['loss'], 2),
@@ -149,6 +168,8 @@ class ExpiryPlanner {
                 continue;
             }
 
+            $row['total_units'] = $totalUnits;
+            $row['batch_units'] = $nearestUnitsMap[$pid] ?? $totalUnits;
             $pairs = self::getTopPairCandidates($pdo, $shopId, $pid, $todayDt);
             $planData = self::buildForProductArray($row, $velocity, $pairs, $todayDt);
 
@@ -195,7 +216,9 @@ class ExpiryPlanner {
         ?DateTimeImmutable $today = null
     ): array {
         $todayDt = $today ?? ExpiryHelper::todayInKolkata();
-        $units = max(0, (int)($product['units'] ?? 0));
+        $totalUnits = max(0, (int)($product['total_units'] ?? $product['units'] ?? 0));
+        $batchUnits = isset($product['batch_units']) ? max(0, (int)$product['batch_units']) : $totalUnits;
+        $units = $batchUnits;
         $price = round((float)($product['price'] ?? 0), 2);
         $costPrice = round((float)($product['cost_price'] ?? 0), 2);
         $hasCost = ($costPrice > 0.0);
@@ -213,6 +236,8 @@ class ExpiryPlanner {
             'sku' => (string)($product['sku'] ?? ''),
             'category' => (string)($product['category'] ?? 'General'),
             'units' => $units,
+            'total_units' => $totalUnits,
+            'batch_units' => $batchUnits,
             'price' => $price,
             'cost_price' => $costPrice,
             'has_cost_price' => $hasCost,

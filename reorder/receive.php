@@ -27,6 +27,7 @@ require_once __DIR__ . "/../inventory/auth_helper.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
 require_once __DIR__ . "/../includes/ExpiryHelper.php";
 require_once __DIR__ . "/../includes/OfferHelper.php";
+require_once __DIR__ . "/../includes/BatchHelper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
@@ -164,8 +165,8 @@ try {
             $v = ExpiryHelper::validateDates(
                 $override["mfg_date"] ?? null,
                 $override["expiry_date"] ?? null,
-                $effMfg,
-                $effExp,
+                null,
+                null,
                 $hasMfg,
                 $hasExp
             );
@@ -179,17 +180,19 @@ try {
                 ]);
                 exit;
             }
-            $effMfg = $v["mfg_date"];
-            $effExp = $v["expiry_date"];
-            $updateDatesStmt->execute([$effMfg, $effExp, $pid, $shopOwnerId]);
+            $updateStockStmt->execute([$qty, $pid, $shopOwnerId]);
+            if ($v["expiry_date"] !== null) {
+                BatchHelper::addBatch($pdo, $shopOwnerId, $pid, $qty, $v["mfg_date"], $v["expiry_date"], "receive", $orderId);
+            } else {
+                BatchHelper::syncProduct($pdo, $shopOwnerId, $pid);
+            }
         } else {
+            $updateStockStmt->execute([$qty, $pid, $shopOwnerId]);
             if ($prevUnits <= 0) {
-                $effMfg = null;
-                $effExp = null;
                 $updateDatesStmt->execute([null, null, $pid, $shopOwnerId]);
             } else {
-                $oldExpiryMeta = ExpiryHelper::compute($effMfg, $effExp);
-                if ($oldExpiryMeta["expiry_status"] === "expired") {
+                $expiredBatches = BatchHelper::expiredBatches($pdo, $shopOwnerId, $pid);
+                if (!empty($expiredBatches) || ExpiryHelper::compute($effMfg, $effExp)["expiry_status"] === "expired") {
                     $warnings[] = [
                         "product_id" => $pid,
                         "name" => $it["name"],
@@ -197,14 +200,13 @@ try {
                     ];
                 }
             }
+            BatchHelper::syncProduct($pdo, $shopOwnerId, $pid);
         }
 
-        $updateStockStmt->execute([$qty, $pid, $shopOwnerId]);
         $receivedProductIds[] = $pid;
-
-        if ($effExp !== ($it["expiry_date"] ?? null)) {
-            OfferHelper::completeActiveOffersForProduct($pdo, $shopOwnerId, $pid);
-        }
+        $nearest = BatchHelper::nearestBatch($pdo, $shopOwnerId, $pid);
+        $effMfg = $nearest["mfg_date"] ?? null;
+        $effExp = $nearest["expiry_date"] ?? null;
 
         $expiryMeta = ExpiryHelper::compute($effMfg, $effExp, null, $newUnits);
         $updatedStockList[] = array_merge([

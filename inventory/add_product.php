@@ -25,6 +25,7 @@ require_once __DIR__ . "/../import/ColumnMatcher.php";
 require_once __DIR__ . "/../includes/IconClassifier.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
 require_once __DIR__ . "/../includes/ExpiryHelper.php";
+require_once __DIR__ . "/../includes/BatchHelper.php";
 $owner = authenticateShopOwner($pdo);
 requireOwner($owner);
 $shopOwnerId = (int)$owner["id"];
@@ -191,6 +192,9 @@ try {
     ]);
 
     $newId = (int)$pdo->lastInsertId();
+    if ($expiryDate !== null && $units > 0) {
+        BatchHelper::addBatch($pdo, $shopOwnerId, $newId, $units, $mfgDate, $expiryDate, 'add', null);
+    }
     $expiryMeta = ExpiryHelper::compute($mfgDate, $expiryDate);
 
     http_response_code(201);

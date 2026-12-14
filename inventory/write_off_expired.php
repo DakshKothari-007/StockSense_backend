@@ -26,6 +26,7 @@ require_once __DIR__ . "/auth_helper.php";
 require_once __DIR__ . "/../includes/ExpiryHelper.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
 require_once __DIR__ . "/../includes/OfferHelper.php";
+require_once __DIR__ . "/../includes/BatchHelper.php";
 
 $owner = authenticateShopOwner($pdo);
 requireOwner($owner);
@@ -93,41 +94,82 @@ try {
                 "product_id" => $productId,
                 "units_removed" => 0,
                 "loss" => 0.0,
+                "cost_value" => 0.0,
+                "batches_removed" => 0,
                 "new_status" => $newStatus
             ]
         ]);
         exit;
     }
 
-    $expMeta = ExpiryHelper::compute($product["mfg_date"] ?? null, $product["expiry_date"] ?? null);
-    if ($expMeta["expiry_status"] !== "expired") {
-        $pdo->rollBack();
-        http_response_code(422);
-        echo json_encode([
-            "status" => false,
-            "message" => "Product is not expired",
-            "data" => (object)[]
-        ]);
-        exit;
-    }
-
+    $expiredBatches = BatchHelper::expiredBatches($pdo, $shopOwnerId, $productId);
     $costPrice = max(0.0, (float)($product["cost_price"] ?? 0));
-    $loss = round($currentUnits * $costPrice, 2);
 
-    $updStmt = $pdo->prepare("
-        UPDATE products
-        SET units = 0, status = ?, mfg_date = NULL, expiry_date = NULL
-        WHERE id = ? AND shop_owner_id = ?
-    ");
-    $updStmt->execute([$newStatus, $productId, $shopOwnerId]);
+    if (!empty($expiredBatches)) {
+        $totalRemoved = 0;
+        $totalLoss = 0.0;
+        $batchesRemoved = 0;
+        $updBatchStmt = $pdo->prepare("UPDATE product_batches SET units = 0 WHERE id = ? AND shop_owner_id = ?");
+        $insStmt = $pdo->prepare("
+            INSERT INTO stock_write_offs (shop_owner_id, product_id, units, cost_value, reason)
+            VALUES (?, ?, ?, ?, 'expired')
+        ");
 
-    OfferHelper::completeActiveOffersForProduct($pdo, $shopOwnerId, $productId);
+        foreach ($expiredBatches as $b) {
+            $bUnits = (int)$b["units"];
+            if ($bUnits <= 0) continue;
+            $bLoss = round($bUnits * $costPrice, 2);
+            $updBatchStmt->execute([(int)$b["id"], $shopOwnerId]);
+            $insStmt->execute([$shopOwnerId, $productId, $bUnits, $bLoss]);
+            $totalRemoved += $bUnits;
+            $totalLoss = round($totalLoss + $bLoss, 2);
+            $batchesRemoved++;
+        }
 
-    $insStmt = $pdo->prepare("
-        INSERT INTO stock_write_offs (shop_owner_id, product_id, units, cost_value, reason)
-        VALUES (?, ?, ?, ?, 'expired')
-    ");
-    $insStmt->execute([$shopOwnerId, $productId, $currentUnits, $loss]);
+        $remainingUnits = max(0, $currentUnits - $totalRemoved);
+        $newStatus = StockStatusHelper::computeStatus($remainingUnits, $minThreshold, $product["status"] ?? null);
+        $updStmt = $pdo->prepare("
+            UPDATE products
+            SET units = ?, status = ?
+            WHERE id = ? AND shop_owner_id = ?
+        ");
+        $updStmt->execute([$remainingUnits, $newStatus, $productId, $shopOwnerId]);
+
+        BatchHelper::syncProduct($pdo, $shopOwnerId, $productId);
+    } else {
+        // Fallback when product has no batches at all (legacy row)
+        $anyBatch = BatchHelper::nearestBatch($pdo, $shopOwnerId, $productId);
+        $expMeta = ExpiryHelper::compute($product["mfg_date"] ?? null, $product["expiry_date"] ?? null);
+        if ($anyBatch !== null || $expMeta["expiry_status"] !== "expired") {
+            $pdo->rollBack();
+            http_response_code(422);
+            echo json_encode([
+                "status" => false,
+                "message" => "Product is not expired",
+                "data" => (object)[]
+            ]);
+            exit;
+        }
+
+        $totalRemoved = $currentUnits;
+        $totalLoss = round($currentUnits * $costPrice, 2);
+        $batchesRemoved = 0;
+
+        $updStmt = $pdo->prepare("
+            UPDATE products
+            SET units = 0, status = ?, mfg_date = NULL, expiry_date = NULL
+            WHERE id = ? AND shop_owner_id = ?
+        ");
+        $updStmt->execute([$newStatus, $productId, $shopOwnerId]);
+
+        OfferHelper::completeActiveOffersForProduct($pdo, $shopOwnerId, $productId);
+
+        $insStmt = $pdo->prepare("
+            INSERT INTO stock_write_offs (shop_owner_id, product_id, units, cost_value, reason)
+            VALUES (?, ?, ?, ?, 'expired')
+        ");
+        $insStmt->execute([$shopOwnerId, $productId, $totalRemoved, $totalLoss]);
+    }
 
     $pdo->commit();
 
@@ -137,8 +179,10 @@ try {
         "message" => "Expired stock written off successfully.",
         "data" => [
             "product_id" => $productId,
-            "units_removed" => $currentUnits,
-            "loss" => $loss,
+            "units_removed" => $totalRemoved,
+            "loss" => $totalLoss,
+            "cost_value" => $totalLoss,
+            "batches_removed" => $batchesRemoved,
             "new_status" => $newStatus
         ]
     ]);

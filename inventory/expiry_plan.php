@@ -167,6 +167,8 @@ try {
             "product_id" => $pid,
             "name" => $facts["name"],
             "units" => $facts["units"],
+            "total_units" => $facts["total_units"] ?? $facts["units"],
+            "batch_units" => $facts["batch_units"] ?? $facts["units"],
             "days_left" => $facts["days_to_expiry"],
             "expiry_status" => $facts["expiry_status"],
             "at_risk_units" => $planData["at_risk_units"],

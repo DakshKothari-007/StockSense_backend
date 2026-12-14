@@ -10,6 +10,7 @@ date_default_timezone_set('Asia/Kolkata');
 
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/ExpiryHelper.php';
+require_once __DIR__ . '/../includes/BatchHelper.php';
 
 $ownerId = 465;
 $confirm = false;
@@ -25,7 +26,7 @@ foreach ($argv as $arg) {
 echo "set_demo_expiry.php | owner_id={$ownerId} | mode=" . ($confirm ? "CONFIRM (WRITE)" : "DRY-RUN") . "\n";
 
 $stmt = $pdo->prepare("
-    SELECT id, name, sku, category, mfg_date, expiry_date
+    SELECT id, name, sku, category, units, mfg_date, expiry_date
     FROM products
     WHERE shop_owner_id = ?
       AND LOWER(TRIM(category)) IN ('dairy', 'bakery', 'vegetables')
@@ -80,6 +81,7 @@ foreach ($products as $idx => $p) {
         'id' => (int)$p['id'],
         'name' => $p['name'],
         'category' => $p['category'],
+        'units' => (int)$p['units'],
         'mfg_date' => $mfgStr,
         'expiry_date' => $expStr,
         'expiry_status' => $meta['expiry_status'],
@@ -110,6 +112,16 @@ $pdo->beginTransaction();
 try {
     foreach ($updates as $u) {
         $updStmt->execute([$u['mfg_date'], $u['expiry_date'], $u['id'], $ownerId]);
+        if ($u['units'] > 0) {
+            $nearest = BatchHelper::nearestBatch($pdo, $ownerId, $u['id']);
+            if ($nearest !== null) {
+                $pdo->prepare("UPDATE product_batches SET mfg_date = ?, expiry_date = ? WHERE id = ? AND shop_owner_id = ?")
+                    ->execute([$u['mfg_date'], $u['expiry_date'], (int)$nearest['id'], $ownerId]);
+                BatchHelper::syncProduct($pdo, $ownerId, $u['id']);
+            } else {
+                BatchHelper::addBatch($pdo, $ownerId, $u['id'], $u['units'], $u['mfg_date'], $u['expiry_date'], 'manual', null);
+            }
+        }
     }
     $pdo->commit();
     echo "\nUpdated " . count($updates) . " products for owner_id={$ownerId}.\n";

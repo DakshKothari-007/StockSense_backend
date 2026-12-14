@@ -1463,6 +1463,7 @@ class AiTools {
 
     public static function getExpiringProducts(PDO $pdo, int $shopId): array {
         require_once __DIR__ . '/ExpiryHelper.php';
+        require_once __DIR__ . '/BatchHelper.php';
         $todayDt = ExpiryHelper::todayInKolkata();
         $todayStr = $todayDt->format('Y-m-d');
         $urgentEndStr = $todayDt->modify('+' . ExpiryHelper::EXPIRY_URGENT_DAYS . ' days')->format('Y-m-d');
@@ -1492,13 +1493,18 @@ class AiTools {
             LIMIT 10
         ");
         $listStmt->execute([$shopId, $watchEndStr]);
+        $nearestBatchUnitsMap = BatchHelper::getNearestBatchUnitsMap($pdo, $shopId);
+        $expiredBatchUnitsMap = BatchHelper::getExpiredBatchUnitsMap($pdo, $shopId, $todayDt);
         $items = [];
         foreach ($listStmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $pid = (int)$r['id'];
             $meta = ExpiryHelper::compute($r['mfg_date'] ?? null, $r['expiry_date'] ?? null, $todayDt);
-            $units = (int)$r['units'];
+            $units = ($meta['expiry_status'] === 'expired')
+                ? ($expiredBatchUnitsMap[$pid] ?? ($nearestBatchUnitsMap[$pid] ?? (int)$r['units']))
+                : ($nearestBatchUnitsMap[$pid] ?? (int)$r['units']);
             $cost = round((float)($r['cost_price'] ?? 0), 2);
             $items[] = [
-                'product_id' => (int)$r['id'],
+                'product_id' => $pid,
                 'name' => $r['name'],
                 'units' => $units,
                 'expiry_date' => $meta['expiry_date'],

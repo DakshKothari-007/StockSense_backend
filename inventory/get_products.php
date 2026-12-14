@@ -24,6 +24,7 @@ require_once __DIR__ . "/auth_helper.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
 require_once __DIR__ . "/../includes/ExpiryHelper.php";
 require_once __DIR__ . "/../includes/OfferHelper.php";
+require_once __DIR__ . "/../includes/BatchHelper.php";
 $owner = authenticateShopOwner($pdo);
 $shopOwnerId = (int)$owner["id"];
 
@@ -115,10 +116,14 @@ try {
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
     $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $productIds = array_map(fn($r) => (int)$r["id"], $rows);
+    $nearestBatchUnitsMap = !empty($productIds) ? BatchHelper::getNearestBatchUnitsMap($pdo, $shopOwnerId, $productIds) : [];
 
     $formattedProducts = [];
     foreach ($rows as $row) {
+        $pid = (int)$row["id"];
         $units = (int)$row["units"];
+        $batchUnits = $nearestBatchUnitsMap[$pid] ?? null;
         $threshold = (int)$row["min_stock_threshold"];
         $status = StockStatusHelper::computeStatus($units, $threshold, $row["status"] ?? null);
         $statusColorHex = StockStatusHelper::statusColorHex($status);
@@ -138,6 +143,8 @@ try {
             "raw_cost_price" => (float)$row["cost_price"],
             "units" => (string)$units,
             "raw_units" => $units,
+            "total_units" => $units,
+            "batch_units" => $batchUnits,
             "min_stock_threshold" => $threshold,
             "status" => $status,
             "statusColorHex" => $statusColorHex,

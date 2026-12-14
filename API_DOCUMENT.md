@@ -2210,9 +2210,9 @@ Returns the authenticated caller's session identity (`role`: `"owner"` or `"staf
   - Without `product_id` (supports `?ai=0` to skip Gemini and use rules only): returns `items` (all `watch` and `urgent` products needing an offer, sorted `urgent` first then `value_at_risk` descending, with `chosen_plan`, `today_discount_pct`, `today_price`, `rows`, `plans`, `reason`, `tip`, `pair_product_name`, `margin_note`, `source`), `expired_items` (`product_id`, `name`, `units`, `loss_at_cost`, `action: "Remove from shelf"`), `on_track_items` (`name`, `days_left`, `"no plan"`), and `expired_loss_total` (30-day write-off cost total). Uses one batched Gemini call for up to 15 products cached daily in `ai_cache` (`cache_type: "expiry_plan_all"`).
 - **Write Off Expired Stock (`POST inventory/write_off_expired.php`, Owner-Only — `403` for Staff)**:
   - Body: `{ "product_id": 123 }`.
-  - If `units` is already `0`, returns `200` with `units_removed: 0`, `loss: 0`, and records no row.
-  - Validates ownership (`404` if not found) and `expiry_status === "expired"` (`422` `"Product is not expired"` otherwise).
-  - Otherwise in one transaction: sets `units = 0`, clears `mfg_date = NULL` and `expiry_date = NULL`, recomputes stock status (`"Out of stock"` unless Archived/Inactive), inserts a `stock_write_offs` row (`reason = "expired"`, `cost_value = units * cost_price`), and returns `units_removed`, `loss`, and `new_status`.
+  - If `units` is already `0`, returns `200` with `units_removed: 0`, `loss: 0`, `cost_value: 0`, `batches_removed: 0`, and records no row.
+  - Validates ownership (`404` if not found) and that at least one dated batch is expired (or legacy `expiry_status === "expired"`, returning `422` `"Product is not expired"` otherwise).
+  - Writes off ONLY the expired batches (`units > 0` and `expiry_date < today`): sets those batches to `units = 0`, reduces `products.units` by the total expired units removed, inserts one `stock_write_offs` row per expired batch (`reason = "expired"`, `cost_value = batch.units * cost_price`), syncs `products.mfg_date` / `expiry_date` from the next nearest fresh batch (or `NULL` if none), recomputes stock status, and returns `units_removed`, `loss`, `cost_value`, `batches_removed`, and `new_status`.
   - `dashboard/summary.php` also exposes `inventory.expired_loss_total` (sum of `stock_write_offs.cost_value` in the last 30 days) and excludes 0-unit products from `watch_count`, `urgent_count`, `expired_count`, expiry notifications, and expiry plans.
 
 ### Staff Access Rules & Data Hiding
@@ -2221,7 +2221,7 @@ Returns the authenticated caller's session identity (`role`: `"owner"` or `"staf
   - `sales/create.php` (records `created_by_staff_id`), `sales/preview_offers.php`, `sales/list.php` (includes `staff_name` / `billed_by`), `sales/summary.php`
   - `inventory/get_products.php`, `inventory/get_product_detail.php` (read-only; `cost_price`, `raw_cost_price`, `estimatedCost` omitted)
   - `reorder/orders.php` (`total_estimated_cost`, `cost_price`, `line_estimated_cost` omitted), `reorder/receive.php` (records `received_by_staff_id`)
-- **Denied (`403 Not allowed for staff`)**: All `ai/*`, `dashboard/*`, `import/*`, `insights/*`, `offers/*`, `notifications/*`, `settings/*`, `staff/*`, `inventory/add_product.php`, `inventory/update_product.php`, `inventory/delete_product.php`, `inventory/export_products.php`, `inventory/import_inventory.php`, `reorder/list.php`, `reorder/create_order.php`, `reorder/cancel.php`, `reorder/delete.php`, `sales/import.php`, `sales/product_history.php`, `auth/profile.php`, `auth/update_profile.php`, `auth/update_shop.php`, `auth/update_avatar.php`, `auth/remove_avatar.php`, `auth/delete_account.php`, `auth/change_password.php`, `auth/get_settings.php`, `auth/update_settings.php`.
+- **Denied (`403 Not allowed for staff`)**: All `ai/*`, `dashboard/*`, `import/*`, `insights/*`, `offers/*`, `notifications/*`, `settings/*`, `staff/*`, `inventory/add_product.php`, `inventory/update_product.php`, `inventory/delete_product.php`, `inventory/export_products.php`, `inventory/import_inventory.php`, `inventory/batch_update.php`, `inventory/write_off_expired.php`, `inventory/expiry_plan.php`, `reorder/list.php`, `reorder/create_order.php`, `reorder/cancel.php`, `reorder/delete.php`, `sales/import.php`, `sales/product_history.php`, `auth/profile.php`, `auth/update_profile.php`, `auth/update_shop.php`, `auth/update_avatar.php`, `auth/remove_avatar.php`, `auth/delete_account.php`, `auth/change_password.php`, `auth/get_settings.php`, `auth/update_settings.php`.
 
 ### `GET staff/home.php`
 Returns a read-only home summary for the logged-in staff member (or shop owner). Allowed for both `role = "staff"` and `role = "owner"`. Never includes `cost_price`, `profit`, `margin`, or trend data.
@@ -2314,3 +2314,32 @@ Lists the shop's currently valid active offers with today's `pct` and `offer_pri
 - **Schedule**: Daily at 8:00 AM IST (`cron/run_daily_offers.bat`; Linux: `0 8 * * * php /path/cron/daily_offers.php`).
 - **CLI Flags**: `--test=1`, `--owner_id=ID`, `--force=1`.
 - **Behaviour**: Emits an in-app notification (`type: "offer"`, `key: "offer:daily:YYYY-MM-DD"`) and push notification (`"Today's offers: Bread 10% off ₹41, ..."` up to 5 items + `"and N more"`), deduped once per shop per day.
+
+---
+
+## Batch-Wise Expiry (Migration 18)
+
+### Data Model (`product_batches`)
+- **Columns**: `id`, `shop_owner_id`, `product_id`, `units`, `mfg_date` (`DATE NULL`), `expiry_date` (`DATE NULL`), `source` (`migration|add|receive|import|manual`), `reorder_order_id` (`INT NULL`), `created_at`.
+- **Rules**:
+  - `product_batches` tracks **dated** stock only; undated stock is `products.units - SUM(batch.units)` (`>= 0`).
+  - `products.units` remains the authoritative total; `products.mfg_date` and `products.expiry_date` are synced to the **nearest** dated batch (`units > 0` with earliest `expiry_date`, including already-expired batches until written off), or `NULL` if no dated batch has `units > 0`.
+  - Sales (`sales/create.php`, `sales/import.php`) deduct dated batches in **FIFO** order (`expiry_date ASC, id ASC`), then undated stock. Manual decreases (`inventory/update_product.php`, `import/execute.php` replace mode) deduct undated stock first, then dated batches oldest first.
+  - Expiry plans (`inventory/expiry_plan.php`) and `AiTools::getExpiringProducts` compute `at_risk_units`, `value_at_risk`, and `loss_at_cost` from the nearest/expired batch units rather than `products.units`.
+
+### New Read Fields
+- **`GET inventory/get_products.php`** and **`GET inventory/expiry_plan.php` (list items)**:
+  - `total_units`: product total (`products.units`).
+  - `batch_units`: units in the nearest dated batch (`null` on `get_products` if no dated batch exists).
+- **`GET inventory/get_product_detail.php`**:
+  - `total_units`, `batch_units`, and `batches`: `[{ id, units, mfg_date, expiry_date, expiry_status, days_left }]` (ordered by `expiry_date ASC, id ASC`, only `units > 0`).
+
+### `POST inventory/batch_update.php` (Owner-Only — `403` for Staff)
+Updates a single dated batch's `expiry_date`, `mfg_date`, and/or `units`.
+- **Body**: `{ "batch_id": 12, "expiry_date"?: "2026-12-30", "mfg_date"?: "2026-12-01", "units"?: 10 }`
+- **Rules**:
+  - Validates shop ownership (`404` if not found) and dates (`422` if invalid or `expiry_date` empty).
+  - Changing `units` moves `products.units` by the same delta (never negative and never below the sum of other batches; `422` otherwise).
+  - If `expiry_date` matches another batch on the same product, the batches are merged (`merged: true`).
+  - Syncs `products.mfg_date` / `expiry_date` and closes any active offer whose `end_date` no longer matches `nearest expiry - 1`.
+- **Response 200**: `{ status: true, message, data: { merged, total_units, batch: { id, product_id, units, mfg_date, expiry_date, expiry_status, days_left } } }`.

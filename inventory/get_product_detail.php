@@ -24,6 +24,7 @@ require_once __DIR__ . "/auth_helper.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
 require_once __DIR__ . "/../includes/ExpiryHelper.php";
 require_once __DIR__ . "/../includes/OfferHelper.php";
+require_once __DIR__ . "/../includes/BatchHelper.php";
 $owner = authenticateShopOwner($pdo);
 $shopOwnerId = (int)$owner["id"];
 
@@ -149,6 +150,8 @@ try {
     $statusColorHex = StockStatusHelper::statusColorHex($status);
     $expiryMeta = ExpiryHelper::compute($product["mfg_date"] ?? null, $product["expiry_date"] ?? null, null, $units);
     $activeOffer = OfferHelper::activeOfferFor($pdo, $shopOwnerId, $product);
+    $batches = BatchHelper::getBatchesForProduct($pdo, $shopOwnerId, (int)$product["id"]);
+    $batchUnits = !empty($batches) ? (int)$batches[0]["units"] : null;
 
     $productData = array_merge([
         "id" => (string)$product["id"],
@@ -163,6 +166,9 @@ try {
         "raw_cost_price" => (float)$costPrice,
         "units" => (string)$units,
         "raw_units" => $units,
+        "total_units" => $units,
+        "batch_units" => $batchUnits,
+        "batches" => $batches,
         "status" => $status,
         "statusColorHex" => $statusColorHex,
         "iconType" => (int)$product["icon_type"],

@@ -97,6 +97,10 @@ try {
     if ($migExit !== 0) {
         throw new RuntimeException("Migration 17 failed on test DB: " . implode("\n", $migOut));
     }
+    exec("set STOCKSENSE_DB_NAME={$testDb}&& \"{$phpBin}\" \"{$backendDir}/migrations/18_create_product_batches.php\" 2>&1", $migOut, $migExit);
+    if ($migExit !== 0) {
+        throw new RuntimeException("Migration 18 failed on test DB: " . implode("\n", $migOut));
+    }
 
     // 2. Start isolated PHP built-in server pointing to STOCKSENSE_DB_NAME=$testDb
     $cmd = "set STOCKSENSE_DB_NAME={$testDb}&& \"{$phpBin}\" -S 127.0.0.1:{$port} -t \"{$backendDir}\"";
@@ -240,6 +244,7 @@ try {
         ['POST', '/inventory/delete_product.php', ['id' => $prodAId]],
         ['GET', '/inventory/export_products.php', null],
         ['GET', '/inventory/expiry_plan.php', null],
+        ['POST', '/inventory/batch_update.php', ['batch_id' => 1]],
         ['POST', '/inventory/write_off_expired.php', ['product_id' => $prodAId]],
         ['POST', '/inventory/import_inventory.php', []],
         ['POST', '/notifications/dismiss.php', []],

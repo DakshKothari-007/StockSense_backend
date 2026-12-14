@@ -28,6 +28,7 @@ require_once __DIR__ . "/../inventory/auth_helper.php";
 require_once __DIR__ . "/bundle_discount_helper.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
 require_once __DIR__ . "/../includes/OfferHelper.php";
+require_once __DIR__ . "/../includes/BatchHelper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
@@ -253,6 +254,8 @@ try {
             ]);
             exit;
         }
+
+        BatchHelper::deductFifo($pdo, $shopOwnerId, $prodId, $qty);
 
         $qtyByProductId[$prodId] = ($qtyByProductId[$prodId] ?? 0) + $qty;
         $priceByProductId[$prodId] = $unitPrice;

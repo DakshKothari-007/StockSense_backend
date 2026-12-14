@@ -21,6 +21,7 @@ if ($_SERVER["REQUEST_METHOD"] !== "POST") {
 }
 
 require_once __DIR__ . "/auth_helper.php";
+require_once __DIR__ . "/../includes/BatchHelper.php";
 $owner = authenticateShopOwner($pdo);
 requireOwner($owner);
 $shopOwnerId = (int)$owner["id"];
@@ -96,8 +97,12 @@ try {
 
         if ($existing) {
             $targetId = (int)$existing["id"];
+            $prevUnits = (int)$existing["units"];
             if ($mode === "set_units") {
                 $updateSetStmt->execute([$units, $price, $price, $costPrice, $costPrice, $name, $name, $targetId, $shopOwnerId]);
+                if ($units < $prevUnits) {
+                    BatchHelper::reduceManual($pdo, $shopOwnerId, $targetId, $prevUnits - $units, $units);
+                }
             } else {
                 // add_units default
                 $updateAddStmt->execute([$units, $price, $price, $costPrice, $costPrice, $name, $name, $targetId, $shopOwnerId]);

@@ -37,6 +37,7 @@ require_once __DIR__ . "/../includes/IconClassifier.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
 require_once __DIR__ . "/../includes/OfferHelper.php";
 require_once __DIR__ . "/../includes/ExpiryHelper.php";
+require_once __DIR__ . "/../includes/BatchHelper.php";
 
 $owner = authenticateShopOwner($pdo);
 requireOwner($owner);
@@ -645,9 +646,36 @@ try {
                 ':sku' => $item['sku']
             ]);
             $productsUpdated++;
-            $affectedProductIds[] = (int)$existing['id'];
-            if ($updateExpiry !== ($existing['expiry_date'] ?? null)) {
-                OfferHelper::completeActiveOffersForProduct($pdo, $ownerId, (int)$existing['id']);
+            $pidExisting = (int)$existing['id'];
+            $affectedProductIds[] = $pidExisting;
+
+            if (!$isSetStock) {
+                if ($item['expiry_date'] !== null && (int)$item['units'] > 0) {
+                    BatchHelper::addBatch($pdo, $ownerId, $pidExisting, (int)$item['units'], $item['mfg_date'], $item['expiry_date'], 'import', null);
+                } else {
+                    if ($prevUnits > 0 && empty($warnings) && !empty(BatchHelper::expiredBatches($pdo, $ownerId, $pidExisting))) {
+                        $warnings[] = [
+                            'product_id' => $pidExisting,
+                            'name' => $updateName,
+                            'message' => 'Old stock is expired. Remove it first, or enter the new expiry date.'
+                        ];
+                    }
+                    BatchHelper::syncProduct($pdo, $ownerId, $pidExisting);
+                }
+            } else {
+                $newUnits = (int)$item['units'];
+                $delta = $newUnits - $prevUnits;
+                if ($delta < 0) {
+                    BatchHelper::reduceManual($pdo, $ownerId, $pidExisting, abs($delta), $newUnits);
+                } elseif ($delta > 0) {
+                    if ($item['expiry_date'] !== null) {
+                        BatchHelper::addBatch($pdo, $ownerId, $pidExisting, $delta, $item['mfg_date'], $item['expiry_date'], 'import', null);
+                    } else {
+                        BatchHelper::syncProduct($pdo, $ownerId, $pidExisting);
+                    }
+                } else {
+                    BatchHelper::syncProduct($pdo, $ownerId, $pidExisting);
+                }
             }
         } else {
             $finalIconKey = $skuToIconKey[$item['sku']] ?? null;
@@ -665,7 +693,11 @@ try {
                 ':icon_key' => $finalIconKey
             ]);
             $productsAdded++;
-            $affectedProductIds[] = (int)$pdo->lastInsertId();
+            $newProdId = (int)$pdo->lastInsertId();
+            $affectedProductIds[] = $newProdId;
+            if ($item['expiry_date'] !== null && (int)$item['units'] > 0) {
+                BatchHelper::addBatch($pdo, $ownerId, $newProdId, (int)$item['units'], $item['mfg_date'], $item['expiry_date'], 'import', null);
+            }
 
             if ($item['units'] === 0) {
                 $outOfStockCreated[] = [
