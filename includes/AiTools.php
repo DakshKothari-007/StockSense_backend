@@ -433,11 +433,17 @@ class AiTools {
             ];
         }
 
+        require_once __DIR__ . '/BatchHelper.php';
+        $pids = array_map(fn($r) => (int)$r['id'], $rows);
+        $usableMap = BatchHelper::usableUnitsMap($pdo, $shopId, $pids);
+
         $items = [];
         $cards = [];
 
         foreach ($rows as $r) {
-            $units = (int)$r['units'];
+            $pid = (int)$r['id'];
+            $physicalUnits = (int)$r['units'];
+            $units = $usableMap[$pid]['usable_units'] ?? $physicalUnits;
             $minStock = $r['min_stock_threshold'] !== null ? (int)$r['min_stock_threshold'] : null;
 
             $status = 'In stock';
@@ -503,23 +509,28 @@ class AiTools {
         $cntStmt->execute([$shopId]);
         $totalShopProducts = (int)$cntStmt->fetchColumn();
 
+        require_once __DIR__ . '/StockStatusHelper.php';
+        require_once __DIR__ . '/ExpiryHelper.php';
+        $todayStr = ExpiryHelper::todayInKolkata()->format('Y-m-d');
+        $usableExpr = StockStatusHelper::usableUnitsSqlExpr('products');
+
         $stmt = $pdo->prepare("
-            SELECT id, name, sku, category, units, min_stock_threshold, price, cost_price
+            SELECT id, name, sku, category, ({$usableExpr}) AS usable_units, min_stock_threshold, price, cost_price
             FROM products
             WHERE shop_owner_id = ?
-              AND ((min_stock_threshold IS NOT NULL AND units <= min_stock_threshold) OR units <= 0)
+              AND ((min_stock_threshold IS NOT NULL AND ({$usableExpr}) <= min_stock_threshold) OR ({$usableExpr}) <= 0)
               AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%'))
-            ORDER BY (CASE WHEN units <= 0 THEN 0 ELSE 1 END) ASC, units ASC, name ASC
+            ORDER BY (CASE WHEN ({$usableExpr}) <= 0 THEN 0 ELSE 1 END) ASC, usable_units ASC, name ASC
             LIMIT 25
         ");
-        $stmt->execute([$shopId]);
+        $stmt->execute([$todayStr, $shopId, $todayStr, $todayStr, $todayStr]);
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         $items = [];
         $cards = [];
 
         foreach ($rows as $r) {
-            $units = (int)$r['units'];
+            $units = (int)$r['usable_units'];
             $min = (int)$r['min_stock_threshold'];
             $needed = max(0, $min - $units);
             $status = ($units <= 0) ? 'Out of stock' : 'Low stock';
@@ -605,13 +616,16 @@ class AiTools {
         ");
         $stmtProds->execute([$shopId]);
         $prods = $stmtProds->fetchAll(PDO::FETCH_ASSOC);
+        require_once __DIR__ . '/BatchHelper.php';
+        $usableMap = BatchHelper::usableUnitsMap($pdo, $shopId);
 
         $recommendations = [];
         $cards = [];
 
         foreach ($prods as $p) {
             $pid = (int)$p['id'];
-            $stock = (int)$p['units'];
+            $physicalStock = (int)$p['units'];
+            $stock = $usableMap[$pid]['usable_units'] ?? $physicalStock;
             $minStock = (int)($p['min_stock_threshold'] ?? 10);
             $sold30 = (int)($salesMap[$pid] ?? 0);
             $dailyVelocity = $sold30 / 30.0;

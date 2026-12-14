@@ -217,15 +217,19 @@ class AdvisorEngine {
         }
         $deadValue = round($deadValue, 2);
 
-        // 9. Low Stock & Out of Stock
+        // 9. Low Stock & Out of Stock (using usable_units)
+        require_once __DIR__ . '/StockStatusHelper.php';
+        require_once __DIR__ . '/ExpiryHelper.php';
+        $todayStr = ExpiryHelper::todayInKolkata()->format('Y-m-d');
+        $usableExpr = StockStatusHelper::usableUnitsSqlExpr('products');
         $stmtLow = $pdo->prepare("
             SELECT 
                 COUNT(*) as low_count,
-                SUM(CASE WHEN units = 0 THEN 1 ELSE 0 END) as out_of_stock_count
+                SUM(CASE WHEN ({$usableExpr}) <= 0 THEN 1 ELSE 0 END) as out_of_stock_count
             FROM products 
-            WHERE shop_owner_id = ? AND units <= min_stock_threshold
+            WHERE shop_owner_id = ? AND ({$usableExpr}) <= min_stock_threshold
         ");
-        $stmtLow->execute([$shopId]);
+        $stmtLow->execute([$todayStr, $shopId, $todayStr]);
         $rowLow = $stmtLow->fetch(PDO::FETCH_ASSOC) ?: [];
         $lowStockCount = (int)($rowLow['low_count'] ?? 0);
         $outOfStockCount = (int)($rowLow['out_of_stock_count'] ?? 0);

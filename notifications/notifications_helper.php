@@ -3,6 +3,7 @@
 require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../settings/settings_helper.php";
 require_once __DIR__ . "/../includes/ExpiryHelper.php";
+require_once __DIR__ . "/../includes/StockStatusHelper.php";
 require_once __DIR__ . "/../includes/PushNotifier.php";
 require_once __DIR__ . "/../includes/OfferHelper.php";
 
@@ -196,19 +197,21 @@ function get_shop_notifications(PDO $pdo, int $shopOwnerId, array $options = [])
     // 1. LIVE LOW-STOCK NOTIFICATIONS
     // -------------------------------------------------------------
     if ($lowStockEnabled) {
+        $todayStr = ExpiryHelper::todayInKolkata()->format('Y-m-d');
+        $usableExpr = StockStatusHelper::usableUnitsSqlExpr('p');
         $stmtLow = $pdo->prepare(
-            "SELECT p.id, p.name, p.category, p.icon_key, p.units, p.min_stock_threshold, p.cost_price, p.price,
+            "SELECT p.id, p.name, p.category, p.icon_key, ({$usableExpr}) AS usable_units, p.min_stock_threshold, p.cost_price, p.price,
                     COALESCE(SUM(si.quantity), 0) AS sold_30_days
              FROM products p
              LEFT JOIN sales_items si ON p.id = si.product_id
              LEFT JOIN sales s ON si.sale_id = s.id AND s.shop_owner_id = ? AND s.sale_date >= DATE_SUB(NOW(), INTERVAL 30 DAY)
              WHERE p.shop_owner_id = ?
                AND p.min_stock_threshold IS NOT NULL
-               AND p.units <= p.min_stock_threshold
+               AND ({$usableExpr}) <= p.min_stock_threshold
              GROUP BY p.id
-             ORDER BY p.units ASC, p.id ASC"
+             ORDER BY usable_units ASC, p.id ASC"
         );
-        $stmtLow->execute([$shopOwnerId, $shopOwnerId]);
+        $stmtLow->execute([$todayStr, $shopOwnerId, $shopOwnerId, $todayStr]);
         $lowProducts = $stmtLow->fetchAll(PDO::FETCH_ASSOC);
 
         foreach ($lowProducts as $prod) {
@@ -216,7 +219,7 @@ function get_shop_notifications(PDO $pdo, int $shopOwnerId, array $options = [])
             $key = "low_stock:{$prodId}";
             $activeLowStockKeys[] = $key;
 
-            $units = (int)$prod['units'];
+            $units = (int)$prod['usable_units'];
             $minThreshold = (int)$prod['min_stock_threshold'];
             $sold30 = (int)$prod['sold_30_days'];
 

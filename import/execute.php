@@ -764,14 +764,17 @@ try {
     // Post-commit low stock push notifications if any imported products are at or below minimum stock
     try {
         require_once __DIR__ . "/../includes/PushNotifier.php";
+        require_once __DIR__ . "/../includes/StockStatusHelper.php";
+        $todayStrPush = ExpiryHelper::todayInKolkata()->format('Y-m-d');
+        $usableExprPush = StockStatusHelper::usableUnitsSqlExpr('products');
         $stmtLowImp = $pdo->prepare("
-            SELECT id, name, units, min_stock_threshold 
+            SELECT id, name, ({$usableExprPush}) AS units, min_stock_threshold 
             FROM products 
             WHERE shop_owner_id = ? 
               AND min_stock_threshold IS NOT NULL 
-              AND units <= min_stock_threshold
+              AND ({$usableExprPush}) <= min_stock_threshold
         ");
-        $stmtLowImp->execute([$ownerId]);
+        $stmtLowImp->execute([$todayStrPush, $ownerId, $todayStrPush]);
         $lowProducts = $stmtLowImp->fetchAll(PDO::FETCH_ASSOC);
         foreach ($lowProducts as $prodRow) {
             PushNotifier::triggerLowStock($pdo, $ownerId, $prodRow);

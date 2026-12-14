@@ -53,15 +53,19 @@ try {
         $totalSales = (float)($salesRow['total_sales'] ?? 0);
         $billCount = (int)($salesRow['bill_count'] ?? 0);
 
-        // 3. Compute low stock count
+        // 3. Compute low stock count (using usable_units)
+        require_once __DIR__ . '/../includes/StockStatusHelper.php';
+        require_once __DIR__ . '/../includes/ExpiryHelper.php';
+        $todayStr = ExpiryHelper::todayInKolkata()->format('Y-m-d');
+        $usableExpr = StockStatusHelper::usableUnitsSqlExpr('products');
         $stmtLow = $pdo->prepare("
             SELECT COUNT(*) AS low_count
             FROM products
             WHERE shop_owner_id = ?
               AND min_stock_threshold IS NOT NULL
-              AND units <= min_stock_threshold
+              AND ({$usableExpr}) <= min_stock_threshold
         ");
-        $stmtLow->execute([$shopId]);
+        $stmtLow->execute([$shopId, $todayStr]);
         $lowCount = (int)$stmtLow->fetchColumn();
 
         // 4. Construct title, body, and dedupe key

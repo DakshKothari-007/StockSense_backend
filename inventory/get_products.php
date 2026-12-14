@@ -47,9 +47,16 @@ if ($search !== "") {
     $params[] = $like;
 }
 
-// 2. Filter (0: All, 1: Low stock, 2: Slow moving)
+// 2. Filter (0: All, 1: Low stock, 2: Slow moving, out_of_stock)
+$todayFilterStr = ExpiryHelper::todayInKolkata()->format('Y-m-d');
+$usableExpr = StockStatusHelper::usableUnitsSqlExpr('products');
 if ($filter === "1" || $filter === "low_stock" || $filter === "lowstock") {
-    $whereClauses[] = "((units <= 0 OR (min_stock_threshold > 0 AND units <= min_stock_threshold)) AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%')))";
+    $whereClauses[] = "(({$usableExpr} <= 0 OR (min_stock_threshold > 0 AND {$usableExpr} <= min_stock_threshold)) AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%')))";
+    $params[] = $todayFilterStr;
+    $params[] = $todayFilterStr;
+} elseif ($filter === "out_of_stock" || $filter === "outofstock") {
+    $whereClauses[] = "({$usableExpr} <= 0 AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%')))";
+    $params[] = $todayFilterStr;
 } elseif ($filter === "2" || $filter === "slow_moving" || $filter === "slowmoving") {
     $whereClauses[] = "(status LIKE '%Slow moving%')";
 }
@@ -118,14 +125,18 @@ try {
     $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
     $productIds = array_map(fn($r) => (int)$r["id"], $rows);
     $nearestBatchUnitsMap = !empty($productIds) ? BatchHelper::getNearestBatchUnitsMap($pdo, $shopOwnerId, $productIds) : [];
+    $usableUnitsMap = !empty($productIds) ? BatchHelper::usableUnitsMap($pdo, $shopOwnerId, $productIds) : [];
 
     $formattedProducts = [];
     foreach ($rows as $row) {
         $pid = (int)$row["id"];
         $units = (int)$row["units"];
+        $uInfo = $usableUnitsMap[$pid] ?? ['usable_units' => $units, 'expired_units' => 0, 'total_units' => $units];
+        $usableUnits = $uInfo['usable_units'];
+        $expiredUnits = $uInfo['expired_units'];
         $batchUnits = $nearestBatchUnitsMap[$pid] ?? null;
         $threshold = (int)$row["min_stock_threshold"];
-        $status = StockStatusHelper::computeStatus($units, $threshold, $row["status"] ?? null);
+        $status = StockStatusHelper::computeStatus($usableUnits, $threshold, $row["status"] ?? null);
         $statusColorHex = StockStatusHelper::statusColorHex($status);
 
         $expiryMeta = ExpiryHelper::compute($row["mfg_date"] ?? null, $row["expiry_date"] ?? null, null, $units);
@@ -144,6 +155,8 @@ try {
             "units" => (string)$units,
             "raw_units" => $units,
             "total_units" => $units,
+            "usable_units" => $usableUnits,
+            "expired_units" => $expiredUnits,
             "batch_units" => $batchUnits,
             "min_stock_threshold" => $threshold,
             "status" => $status,

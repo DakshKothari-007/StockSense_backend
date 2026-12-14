@@ -25,6 +25,7 @@ date_default_timezone_set('Asia/Kolkata');
 require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../inventory/auth_helper.php";
 require_once __DIR__ . "/../settings/settings_helper.php";
+require_once __DIR__ . "/../includes/BatchHelper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
@@ -106,9 +107,14 @@ try {
     $leadSafety = $lead + $safety;
     $leadSafetyCover = $lead + $safety + $cover; // 12 days
 
+    $usableMap = BatchHelper::usableUnitsMap($pdo, $shopOwnerId);
+
     while ($p = $prodStmt->fetch(PDO::FETCH_ASSOC)) {
         $pid = (int)$p["id"];
-        $currentStock = (int)$p["units"];
+        $physicalStock = (int)$p["units"];
+        $uInfo = $usableMap[$pid] ?? ['usable_units' => $physicalStock, 'expired_units' => 0, 'total_units' => $physicalStock];
+        $currentStock = $uInfo['usable_units'];
+        $expiredUnits = $uInfo['expired_units'];
         $minThreshold = (int)$p["min_stock_threshold"];
         $sold30Days = (int)$p["sold_30_days"];
         $costPrice = ($p["cost_price"] !== null && (float)$p["cost_price"] > 0) ? (float)$p["cost_price"] : null;
@@ -217,6 +223,14 @@ try {
             $totalEstimatedCost += $estimatedCost;
         }
 
+        if ($expiredUnits > 0) {
+            if ($currentStock <= 0 && $physicalStock > 0) {
+                $reason = "All {$physicalStock} units are expired.";
+            } else {
+                $reason .= " ({$expiredUnits} expired units excluded.)";
+            }
+        }
+
         $allReorderItems[] = [
             "urgency_weight" => $urgencyWeight,
             "product" => [
@@ -228,6 +242,8 @@ try {
                 "cost_price" => $costPrice
             ],
             "current_stock" => $currentStock,
+            "usable_units" => $currentStock,
+            "expired_units" => $expiredUnits,
             "min_threshold" => $minThreshold,
             "sold_last_30_days" => $sold30Days,
             "daily_sales_rate" => $dailySalesRate,

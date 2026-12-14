@@ -126,7 +126,11 @@ try {
     $poStmt->execute([$shopOwnerId]);
     $openOrdersCount = (int)$poStmt->fetchColumn();
 
-    // 4. Up to 5 low-stock products (lowest stock first, no cost/profit/margin)
+    // 4. Up to 5 low-stock products (lowest usable stock first, no cost/profit/margin)
+    require_once __DIR__ . "/../includes/StockStatusHelper.php";
+    require_once __DIR__ . "/../includes/ExpiryHelper.php";
+    $todayStr = ExpiryHelper::todayInKolkata()->format('Y-m-d');
+    $usableExpr = StockStatusHelper::usableUnitsSqlExpr('products');
     $lowStmt = $pdo->prepare("
         SELECT
             id,
@@ -134,15 +138,15 @@ try {
             sku,
             category,
             icon_key,
-            units,
+            ({$usableExpr}) AS usable_units,
             min_stock_threshold
         FROM products
         WHERE shop_owner_id = ?
-          AND units <= min_stock_threshold
-        ORDER BY units ASC, id ASC
+          AND ({$usableExpr}) <= min_stock_threshold
+        ORDER BY usable_units ASC, id ASC
         LIMIT 5
     ");
-    $lowStmt->execute([$shopOwnerId]);
+    $lowStmt->execute([$todayStr, $shopOwnerId, $todayStr]);
 
     $lowStock = [];
     foreach ($lowStmt->fetchAll(PDO::FETCH_ASSOC) as $p) {
@@ -152,7 +156,7 @@ try {
             "sku" => $p["sku"],
             "category" => $p["category"],
             "icon_key" => $p["icon_key"],
-            "units" => (int)$p["units"],
+            "units" => (int)$p["usable_units"],
             "min_stock" => (int)$p["min_stock_threshold"],
         ];
     }

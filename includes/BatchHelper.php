@@ -162,14 +162,18 @@ class BatchHelper {
     }
 
     /**
-     * Deducts $qty from dated batches in FIFO order (earliest expiry_date, lowest id),
-     * taking any remainder from undated stock (no batch row change).
-     * Must be called inside the caller's transaction.
+     * Deducts $qty from batches in priority order:
+     *   (a) dated NON-expired batches (expiry_date >= today), earliest expiry_date first (ties lowest id)
+     *   (b) undated stock (no batch row change)
+     *   (c) EXPIRED batches last, only if qty exceeds non-expired + undated stock.
+     * Must be called inside the caller's transaction after products.units has been reduced by $qty.
      */
-    public static function deductFifo(PDO $pdo, int $ownerId, int $productId, int $qty): array {
+    public static function deductFifo(PDO $pdo, int $ownerId, int $productId, int $qty, ?DateTimeImmutable $today = null): array {
         if ($qty <= 0) {
             return [];
         }
+
+        $todayStr = ($today ?? ExpiryHelper::todayInKolkata())->format('Y-m-d');
 
         try {
             $stmt = $pdo->prepare("
@@ -188,11 +192,24 @@ class BatchHelper {
             return [];
         }
 
+        $freshBatches = [];
+        $expiredBatches = [];
+        $sumAllDated = 0;
+        foreach ($batches as $b) {
+            $sumAllDated += (int)$b['units'];
+            if ((string)$b['expiry_date'] >= $todayStr) {
+                $freshBatches[] = $b;
+            } else {
+                $expiredBatches[] = $b;
+            }
+        }
+
         $remaining = $qty;
         $allocations = [];
         $upd = $pdo->prepare("UPDATE product_batches SET units = units - ? WHERE id = ? AND shop_owner_id = ?");
 
-        foreach ($batches as $b) {
+        // (a) Non-expired batches, nearest expiry first
+        foreach ($freshBatches as $b) {
             if ($remaining <= 0) {
                 break;
             }
@@ -208,6 +225,34 @@ class BatchHelper {
                 'expiry_date' => $b['expiry_date'],
             ];
             $remaining -= $take;
+            $sumAllDated -= $take;
+        }
+
+        // (b) Undated stock is absorbed implicitly by products.units having already been reduced;
+        // (c) Only deduct from expired batches if remaining dated batches exceed products.units
+        if ($remaining > 0 && !empty($expiredBatches)) {
+            $pStmt = $pdo->prepare("SELECT units FROM products WHERE id = ? AND shop_owner_id = ? LIMIT 1");
+            $pStmt->execute([$productId, $ownerId]);
+            $currentProductUnits = max(0, (int)$pStmt->fetchColumn());
+            $needFromExpired = min($remaining, max(0, $sumAllDated - $currentProductUnits));
+
+            foreach ($expiredBatches as $b) {
+                if ($needFromExpired <= 0) {
+                    break;
+                }
+                $bUnits = (int)$b['units'];
+                if ($bUnits <= 0) {
+                    continue;
+                }
+                $take = min($needFromExpired, $bUnits);
+                $upd->execute([$take, (int)$b['id'], $ownerId]);
+                $allocations[] = [
+                    'batch_id' => (int)$b['id'],
+                    'quantity' => $take,
+                    'expiry_date' => $b['expiry_date'],
+                ];
+                $needFromExpired -= $take;
+            }
         }
 
         self::syncProduct($pdo, $ownerId, $productId);
@@ -417,5 +462,53 @@ class BatchHelper {
             $map[(int)$r['product_id']] = (int)$r['expired_units'];
         }
         return $map;
+    }
+
+    /**
+     * Returns usable_units, expired_units, and total_units per product_id.
+     * usable_units = MAX(0, products.units - SUM(expired batch units)).
+     *
+     * @return array<int, array{usable_units:int, expired_units:int, total_units:int}>
+     */
+    public static function usableUnitsMap(PDO $pdo, int $ownerId, array $productIds = [], ?DateTimeImmutable $today = null): array {
+        $todayDt = $today ?? ExpiryHelper::todayInKolkata();
+        $expiredMap = self::getExpiredBatchUnitsMap($pdo, $ownerId, $todayDt);
+
+        if (!empty($productIds)) {
+            $ids = array_values(array_unique(array_filter(array_map('intval', $productIds), fn($id) => $id > 0)));
+            if (empty($ids)) {
+                return [];
+            }
+            $placeholders = implode(',', array_fill(0, count($ids), '?'));
+            $stmt = $pdo->prepare("SELECT id, units FROM products WHERE shop_owner_id = ? AND id IN ({$placeholders})");
+            $stmt->execute(array_merge([$ownerId], $ids));
+        } else {
+            $stmt = $pdo->prepare("SELECT id, units FROM products WHERE shop_owner_id = ?");
+            $stmt->execute([$ownerId]);
+        }
+
+        $out = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $pid = (int)$r['id'];
+            $total = max(0, (int)$r['units']);
+            $exp = min($total, max(0, (int)($expiredMap[$pid] ?? 0)));
+            $usable = max(0, $total - $exp);
+            $out[$pid] = [
+                'usable_units' => $usable,
+                'expired_units' => $exp,
+                'total_units' => $total,
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * Returns usable_units, expired_units, and total_units for a single product.
+     *
+     * @return array{usable_units:int, expired_units:int, total_units:int}
+     */
+    public static function usableUnitsForProduct(PDO $pdo, int $ownerId, int $productId, ?DateTimeImmutable $today = null): array {
+        $map = self::usableUnitsMap($pdo, $ownerId, [$productId], $today);
+        return $map[$productId] ?? ['usable_units' => 0, 'expired_units' => 0, 'total_units' => 0];
     }
 }

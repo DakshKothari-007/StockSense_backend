@@ -2324,15 +2324,22 @@ Lists the shop's currently valid active offers with today's `pct` and `offer_pri
 - **Rules**:
   - `product_batches` tracks **dated** stock only; undated stock is `products.units - SUM(batch.units)` (`>= 0`).
   - `products.units` remains the authoritative total; `products.mfg_date` and `products.expiry_date` are synced to the **nearest** dated batch (`units > 0` with earliest `expiry_date`, including already-expired batches until written off), or `NULL` if no dated batch has `units > 0`.
-  - Sales (`sales/create.php`, `sales/import.php`) deduct dated batches in **FIFO** order (`expiry_date ASC, id ASC`), then undated stock. Manual decreases (`inventory/update_product.php`, `import/execute.php` replace mode) deduct undated stock first, then dated batches oldest first.
+  - Sales (`sales/create.php`, `sales/import.php`) deduct stock in priority order: (1) dated **non-expired** batches (`expiry_date >= today` in `Asia/Kolkata`, earliest `expiry_date ASC, id ASC`), (2) undated stock, and (3) **expired** batches last only if quantity exceeds non-expired + undated stock. Manual decreases (`inventory/update_product.php`, `import/execute.php` replace mode) deduct undated stock first, then dated batches oldest first.
+  - **Usable Stock (`usable_units`)**: `MAX(0, products.units - expired_units)` where `expired_units = SUM(batch.units)` for batches with `units > 0` and `expiry_date < today (Asia/Kolkata)`. Reorder recommendations (`reorder/list.php`), stock cover & reorder suggestions (`inventory/get_product_detail.php`), low-stock/out-of-stock filters & read-time `status` (`inventory/get_products.php`), dashboard counts, notifications, `staff/home.php`, and AI low-stock/reorder tools all use `usable_units` (computed at read time so expired batches never mask low/out-of-stock status). `sales/create.php` continues to check physical `products.units`.
   - Expiry plans (`inventory/expiry_plan.php`) and `AiTools::getExpiringProducts` compute `at_risk_units`, `value_at_risk`, and `loss_at_cost` from the nearest/expired batch units rather than `products.units`.
 
 ### New Read Fields
-- **`GET inventory/get_products.php`** and **`GET inventory/expiry_plan.php` (list items)**:
-  - `total_units`: product total (`products.units`).
-  - `batch_units`: units in the nearest dated batch (`null` on `get_products` if no dated batch exists).
+- **`GET inventory/get_products.php`**:
+  - `total_units`: physical product total (`products.units`).
+  - `usable_units`: `MAX(0, total_units - expired_units)` (used for `status`, `filter=low_stock`, `filter=out_of_stock`).
+  - `expired_units`: sum of units in expired batches (`expiry_date < today`).
+  - `batch_units`: units in the nearest dated batch (`null` if no dated batch exists).
+- **`GET inventory/expiry_plan.php` (list items)**:
+  - `total_units`, `batch_units`.
 - **`GET inventory/get_product_detail.php`**:
-  - `total_units`, `batch_units`, and `batches`: `[{ id, units, mfg_date, expiry_date, expiry_status, days_left }]` (ordered by `expiry_date ASC, id ASC`, only `units > 0`).
+  - `total_units`, `usable_units`, `expired_units`, `batch_units`, and `batches`: `[{ id, units, mfg_date, expiry_date, expiry_status, days_left }]` (ordered by `expiry_date ASC, id ASC`, only `units > 0`).
+- **`GET reorder/list.php`**:
+  - `usable_units`, `expired_units` on each item (`current_stock` reflects `usable_units`, and `reason` notes when units are expired).
 
 ### `POST inventory/batch_update.php` (Owner-Only — `403` for Staff)
 Updates a single dated batch's `expiry_date`, `mfg_date`, and/or `units`.

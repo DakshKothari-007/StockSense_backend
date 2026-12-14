@@ -4377,6 +4377,11 @@ EOT;
         }
 
         $units = (int)$product['units'];
+        if ($type === 'reorder') {
+            require_once __DIR__ . '/BatchHelper.php';
+            $uInfo = BatchHelper::usableUnitsForProduct($pdo, $shopId, $productId);
+            $units = $uInfo['usable_units'];
+        }
         $name = $product['name'];
         $costPrice = (float)($product['cost_price'] ?? 0);
         $sellingPrice = (float)($product['price'] ?? 0);
@@ -4492,15 +4497,19 @@ EOT;
             $line1 .= ".";
         }
 
-        // 2. Today's stock status
+        // 2. Today's stock status (using usable_units)
+        require_once __DIR__ . '/StockStatusHelper.php';
+        require_once __DIR__ . '/ExpiryHelper.php';
+        $todayStr = ExpiryHelper::todayInKolkata()->format('Y-m-d');
+        $usableExpr = StockStatusHelper::usableUnitsSqlExpr('products');
         $stmtLow = $pdo->prepare("
             SELECT COUNT(*) as low_count
             FROM products
             WHERE shop_owner_id = ? 
-              AND units <= min_stock_threshold
+              AND ({$usableExpr}) <= min_stock_threshold
               AND (status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%'))
         ");
-        $stmtLow->execute([$shopId]);
+        $stmtLow->execute([$shopId, $todayStr]);
         $lowCount = (int)$stmtLow->fetchColumn();
 
         if ($lowCount > 0) {

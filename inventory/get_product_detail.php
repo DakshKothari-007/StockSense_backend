@@ -76,6 +76,9 @@ try {
     }
 
     $units = (int)$product["units"];
+    $uInfo = BatchHelper::usableUnitsForProduct($pdo, $shopOwnerId, (int)$product["id"]);
+    $usableUnits = $uInfo["usable_units"];
+    $expiredUnits = $uInfo["expired_units"];
     $threshold = (int)$product["min_stock_threshold"];
     $costPrice = (float)$product["cost_price"];
     $sellPrice = (float)$product["price"];
@@ -122,19 +125,19 @@ try {
     $onOrderUnits = (int)$openOrdersStmt->fetchColumn();
 
     $dailySalesRate = ($divisor > 0) ? round($sold30 / $divisor, 2) : 0.0;
-    $stockCoverDays = ($dailySalesRate > 0) ? round($units / $dailySalesRate, 1) : null;
+    $stockCoverDays = ($dailySalesRate > 0) ? round($usableUnits / $dailySalesRate, 1) : null;
 
     $targetStock = 0;
     if ($historyWarning) {
         $targetStock = $threshold * 2;
     } elseif ($sold30 > 0 && $dailySalesRate > 0) {
         $targetStock = (int)ceil($dailySalesRate * $leadSafetyCover);
-        if ($units <= $threshold) {
+        if ($usableUnits <= $threshold) {
             $safetyAmount = max(1, (int)ceil($dailySalesRate * $safety));
             $targetStock = max($targetStock, $threshold + $safetyAmount);
         }
     } else {
-        if ($units <= $threshold) {
+        if ($usableUnits <= $threshold) {
             $safetyAmount = max(1, (int)ceil($threshold * 0.2));
             $targetStock = $threshold + $safetyAmount;
         } else {
@@ -142,11 +145,11 @@ try {
         }
     }
 
-    $grossSuggested = max(0, $targetStock - $units);
-    $unitsToReorder = max(0, $targetStock - $units - $onOrderUnits);
+    $grossSuggested = max(0, $targetStock - $usableUnits);
+    $unitsToReorder = max(0, $targetStock - $usableUnits - $onOrderUnits);
     $estimatedCost = round($unitsToReorder * $costPrice, 2);
 
-    $status = StockStatusHelper::computeStatus($units, $threshold, $product["status"] ?? null);
+    $status = StockStatusHelper::computeStatus($usableUnits, $threshold, $product["status"] ?? null);
     $statusColorHex = StockStatusHelper::statusColorHex($status);
     $expiryMeta = ExpiryHelper::compute($product["mfg_date"] ?? null, $product["expiry_date"] ?? null, null, $units);
     $activeOffer = OfferHelper::activeOfferFor($pdo, $shopOwnerId, $product);
@@ -167,6 +170,8 @@ try {
         "units" => (string)$units,
         "raw_units" => $units,
         "total_units" => $units,
+        "usable_units" => $usableUnits,
+        "expired_units" => $expiredUnits,
         "batch_units" => $batchUnits,
         "batches" => $batches,
         "status" => $status,

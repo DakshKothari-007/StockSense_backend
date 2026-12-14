@@ -28,6 +28,7 @@ require_once __DIR__ . "/../settings/settings_helper.php";
 require_once __DIR__ . "/../insights/slow_moving_helper.php";
 require_once __DIR__ . "/../includes/StockStatusHelper.php";
 require_once __DIR__ . "/../includes/ExpiryHelper.php";
+require_once __DIR__ . "/../includes/BatchHelper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
@@ -88,23 +89,25 @@ try {
     // 3. Aggregate Inventory Metrics (Active products only)
     $activeProductCondition = "(status IS NULL OR (status NOT LIKE '%Archived%' AND status NOT LIKE '%Inactive%'))";
 
+    $todayDt = ExpiryHelper::todayInKolkata();
+    $expToday = $todayDt->format('Y-m-d');
+    $expUrgentEnd = $todayDt->modify('+' . ExpiryHelper::EXPIRY_URGENT_DAYS . ' days')->format('Y-m-d');
+    $expWatchEnd = $todayDt->modify('+' . ExpiryHelper::EXPIRY_WATCH_DAYS . ' days')->format('Y-m-d');
+    $usableExpr = StockStatusHelper::usableUnitsSqlExpr('products');
+
     $aggStmt = $pdo->prepare("
         SELECT 
             COUNT(*) AS total_active_products,
             COALESCE(SUM(units * price), 0) AS total_stock_value,
-            COALESCE(SUM(CASE WHEN units > 0 AND min_stock_threshold > 0 AND units <= min_stock_threshold THEN 1 ELSE 0 END), 0) AS low_stock_count,
-            COALESCE(SUM(CASE WHEN units = 0 THEN 1 ELSE 0 END), 0) AS out_of_stock_count,
+            COALESCE(SUM(CASE WHEN ({$usableExpr}) > 0 AND min_stock_threshold > 0 AND ({$usableExpr}) <= min_stock_threshold THEN 1 ELSE 0 END), 0) AS low_stock_count,
+            COALESCE(SUM(CASE WHEN ({$usableExpr}) <= 0 THEN 1 ELSE 0 END), 0) AS out_of_stock_count,
             COALESCE(SUM(CASE WHEN units > 0 AND expiry_date IS NOT NULL AND expiry_date < ? THEN 1 ELSE 0 END), 0) AS expired_count,
             COALESCE(SUM(CASE WHEN units > 0 AND expiry_date IS NOT NULL AND expiry_date >= ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS urgent_count,
             COALESCE(SUM(CASE WHEN units > 0 AND expiry_date IS NOT NULL AND expiry_date > ? AND expiry_date <= ? THEN 1 ELSE 0 END), 0) AS watch_count
         FROM products
         WHERE shop_owner_id = ? AND {$activeProductCondition}
     ");
-    $todayDt = ExpiryHelper::todayInKolkata();
-    $expToday = $todayDt->format('Y-m-d');
-    $expUrgentEnd = $todayDt->modify('+' . ExpiryHelper::EXPIRY_URGENT_DAYS . ' days')->format('Y-m-d');
-    $expWatchEnd = $todayDt->modify('+' . ExpiryHelper::EXPIRY_WATCH_DAYS . ' days')->format('Y-m-d');
-    $aggStmt->execute([$expToday, $expToday, $expUrgentEnd, $expUrgentEnd, $expWatchEnd, $ownerId]);
+    $aggStmt->execute([$expToday, $expToday, $expToday, $expToday, $expToday, $expUrgentEnd, $expUrgentEnd, $expWatchEnd, $ownerId]);
     $agg = $aggStmt->fetch(PDO::FETCH_ASSOC);
 
     $totalActiveProducts = (int)$agg['total_active_products'];
@@ -128,39 +131,41 @@ try {
         $expiredLossTotal = 0.0;
     }
 
-    // 4. Low Stock Items List (units > 0 AND units <= min_stock_threshold AND min_stock_threshold > 0)
+    // 4. Low Stock Items List (usable_units > 0 AND usable_units <= min_stock_threshold AND min_stock_threshold > 0)
     $lowStockStmt = $pdo->prepare("
-        SELECT id, name, sku, category, units, min_stock_threshold, price, cost_price, status
+        SELECT id, name, sku, category, units, ({$usableExpr}) AS usable_units, min_stock_threshold, price, cost_price, status
         FROM products
-        WHERE shop_owner_id = ? AND units > 0 AND min_stock_threshold > 0 AND units <= min_stock_threshold AND {$activeProductCondition}
-        ORDER BY units ASC, min_stock_threshold DESC
+        WHERE shop_owner_id = ? AND ({$usableExpr}) > 0 AND min_stock_threshold > 0 AND ({$usableExpr}) <= min_stock_threshold AND {$activeProductCondition}
+        ORDER BY usable_units ASC, min_stock_threshold DESC
         LIMIT 10
     ");
-    $lowStockStmt->execute([$ownerId]);
+    $lowStockStmt->execute([$expToday, $ownerId, $expToday, $expToday]);
     $lowStockItems = [];
     while ($r = $lowStockStmt->fetch(PDO::FETCH_ASSOC)) {
+        $usableU = (int)$r['usable_units'];
         $lowStockItems[] = [
             "id" => (int)$r['id'],
             "name" => $r['name'],
             "sku" => $r['sku'],
             "category" => !empty(trim($r['category'])) ? $r['category'] : "Uncategorised",
-            "units" => (int)$r['units'],
+            "units" => $usableU,
+            "total_units" => (int)$r['units'],
             "min_stock_threshold" => (int)$r['min_stock_threshold'],
             "price" => (float)$r['price'],
             "cost_price" => (float)$r['cost_price'],
-            "status" => StockStatusHelper::computeStatus((int)$r['units'], (int)$r['min_stock_threshold'], $r['status'] ?? null)
+            "status" => StockStatusHelper::computeStatus($usableU, (int)$r['min_stock_threshold'], $r['status'] ?? null)
         ];
     }
 
-    // 5. Out of Stock Items List (units = 0)
+    // 5. Out of Stock Items List (usable_units = 0)
     $outOfStockStmt = $pdo->prepare("
         SELECT id, name, sku, category, units, min_stock_threshold, price, cost_price, status
         FROM products
-        WHERE shop_owner_id = ? AND units = 0 AND {$activeProductCondition}
+        WHERE shop_owner_id = ? AND ({$usableExpr}) <= 0 AND {$activeProductCondition}
         ORDER BY name ASC
         LIMIT 10
     ");
-    $outOfStockStmt->execute([$ownerId]);
+    $outOfStockStmt->execute([$expToday, $ownerId]);
     $outOfStockItems = [];
     while ($r = $outOfStockStmt->fetch(PDO::FETCH_ASSOC)) {
         $outOfStockItems[] = [
@@ -169,10 +174,11 @@ try {
             "sku" => $r['sku'],
             "category" => !empty(trim($r['category'])) ? $r['category'] : "Uncategorised",
             "units" => 0,
+            "total_units" => (int)$r['units'],
             "min_stock_threshold" => (int)$r['min_stock_threshold'],
             "price" => (float)$r['price'],
             "cost_price" => (float)$r['cost_price'],
-            "status" => StockStatusHelper::computeStatus((int)$r['units'], (int)$r['min_stock_threshold'], $r['status'] ?? null)
+            "status" => StockStatusHelper::computeStatus(0, (int)$r['min_stock_threshold'], $r['status'] ?? null)
         ];
     }
 
