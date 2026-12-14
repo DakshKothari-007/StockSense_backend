@@ -63,17 +63,38 @@ class BatchHelper {
 
             // Close any active offer whose end_date != expectedEndDate(nearest expiry) or if nearest is expired
             $todayDt = ExpiryHelper::todayInKolkata();
-            $expDt = DateTimeImmutable::createFromFormat('!Y-m-d', $newExp, new DateTimeZone('Asia/Kolkata'));
-            if (!$expDt || (int)$todayDt->diff($expDt)->format('%r%a') < 0) {
-                OfferHelper::completeActiveOffersForProduct($pdo, $ownerId, $productId);
-            } else {
-                $expectedEnd = OfferHelper::expectedEndDate($newExp, $todayDt);
-                $closeStmt = $pdo->prepare("
-                    UPDATE product_offers
-                    SET status = 'completed'
-                    WHERE shop_owner_id = ? AND product_id = ? AND status = 'active' AND end_date <> ?
-                ");
-                $closeStmt->execute([$ownerId, $productId, $expectedEnd]);
+            $todayStr = $todayDt->format('Y-m-d');
+
+            // Complete any batch-tied active offers whose batch is gone, 0 units, expired, or date changed
+            $actStmt = $pdo->prepare("
+                SELECT po.id, po.batch_id, po.end_date
+                FROM product_offers po
+                WHERE po.shop_owner_id = ? AND po.product_id = ? AND po.status = 'active'
+            ");
+            $actStmt->execute([$ownerId, $productId]);
+            foreach ($actStmt->fetchAll(PDO::FETCH_ASSOC) as $ao) {
+                if ($ao['batch_id'] !== null) {
+                    $bChk = $pdo->prepare("SELECT units, expiry_date FROM product_batches WHERE id = ? AND shop_owner_id = ? LIMIT 1");
+                    $bChk->execute([(int)$ao['batch_id'], $ownerId]);
+                    $bRow = $bChk->fetch(PDO::FETCH_ASSOC);
+                    $bUnits = $bRow ? (int)$bRow['units'] : 0;
+                    $bExp = $bRow ? ($bRow['expiry_date'] ?? null) : null;
+                    $isExpiredOrGone = !$bRow || $bUnits <= 0 || !$bExp || $bExp < $todayStr;
+                    $dateChanged = !$isExpiredOrGone && (OfferHelper::expectedEndDate($bExp, $todayDt) !== (string)$ao['end_date']);
+                    if ($isExpiredOrGone || $dateChanged) {
+                        $pdo->prepare("UPDATE product_offers SET status = 'completed' WHERE id = ?")->execute([(int)$ao['id']]);
+                    }
+                } else {
+                    $expDt = DateTimeImmutable::createFromFormat('!Y-m-d', $newExp, new DateTimeZone('Asia/Kolkata'));
+                    if (!$expDt || (int)$todayDt->diff($expDt)->format('%r%a') < 0) {
+                        $pdo->prepare("UPDATE product_offers SET status = 'completed' WHERE id = ?")->execute([(int)$ao['id']]);
+                    } else {
+                        $expectedEnd = OfferHelper::expectedEndDate($newExp, $todayDt);
+                        if ((string)$ao['end_date'] !== $expectedEnd) {
+                            $pdo->prepare("UPDATE product_offers SET status = 'completed' WHERE id = ?")->execute([(int)$ao['id']]);
+                        }
+                    }
+                }
             }
         } else {
             $upd = $pdo->prepare("
@@ -221,8 +242,10 @@ class BatchHelper {
             $upd->execute([$take, (int)$b['id'], $ownerId]);
             $allocations[] = [
                 'batch_id' => (int)$b['id'],
+                'qty' => $take,
                 'quantity' => $take,
                 'expiry_date' => $b['expiry_date'],
+                'expired' => false,
             ];
             $remaining -= $take;
             $sumAllDated -= $take;
@@ -230,32 +253,167 @@ class BatchHelper {
 
         // (b) Undated stock is absorbed implicitly by products.units having already been reduced;
         // (c) Only deduct from expired batches if remaining dated batches exceed products.units
+        $needFromExpired = 0;
         if ($remaining > 0 && !empty($expiredBatches)) {
             $pStmt = $pdo->prepare("SELECT units FROM products WHERE id = ? AND shop_owner_id = ? LIMIT 1");
             $pStmt->execute([$productId, $ownerId]);
             $currentProductUnits = max(0, (int)$pStmt->fetchColumn());
             $needFromExpired = min($remaining, max(0, $sumAllDated - $currentProductUnits));
+        }
 
+        $undatedQty = max(0, $remaining - $needFromExpired);
+        if ($undatedQty > 0) {
+            $allocations[] = [
+                'batch_id' => null,
+                'qty' => $undatedQty,
+                'quantity' => $undatedQty,
+                'expiry_date' => null,
+                'expired' => false,
+            ];
+        }
+
+        if ($needFromExpired > 0) {
+            $expRem = $needFromExpired;
             foreach ($expiredBatches as $b) {
-                if ($needFromExpired <= 0) {
+                if ($expRem <= 0) {
                     break;
                 }
                 $bUnits = (int)$b['units'];
                 if ($bUnits <= 0) {
                     continue;
                 }
-                $take = min($needFromExpired, $bUnits);
+                $take = min($expRem, $bUnits);
                 $upd->execute([$take, (int)$b['id'], $ownerId]);
                 $allocations[] = [
                     'batch_id' => (int)$b['id'],
+                    'qty' => $take,
                     'quantity' => $take,
                     'expiry_date' => $b['expiry_date'],
+                    'expired' => true,
                 ];
-                $needFromExpired -= $take;
+                $expRem -= $take;
             }
         }
 
         self::syncProduct($pdo, $ownerId, $productId);
+        return $allocations;
+    }
+
+    /**
+     * Read-only FIFO allocation preview matching deductFifo order:
+     *   (a) dated non-expired batches, nearest expiry first
+     *   (b) undated stock
+     *   (c) expired batches last
+     *
+     * @return array<int, array{batch_id:?int, qty:int, quantity:int, expiry_date:?string, expired:bool}>
+     */
+    public static function previewFifo(PDO $pdo, int $ownerId, int $productId, int $qty, ?DateTimeImmutable $today = null): array {
+        if ($qty <= 0) {
+            return [];
+        }
+
+        $todayStr = ($today ?? ExpiryHelper::todayInKolkata())->format('Y-m-d');
+
+        $pStmt = $pdo->prepare("SELECT units FROM products WHERE id = ? AND shop_owner_id = ? LIMIT 1");
+        $pStmt->execute([$productId, $ownerId]);
+        $productUnits = max(0, (int)$pStmt->fetchColumn());
+
+        try {
+            $stmt = $pdo->prepare("
+                SELECT id, units, expiry_date
+                FROM product_batches
+                WHERE shop_owner_id = ?
+                  AND product_id = ?
+                  AND units > 0
+                  AND expiry_date IS NOT NULL
+                ORDER BY expiry_date ASC, id ASC
+            ");
+            $stmt->execute([$ownerId, $productId]);
+            $batches = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        } catch (PDOException $e) {
+            return [[
+                'batch_id' => null,
+                'qty' => $qty,
+                'quantity' => $qty,
+                'expiry_date' => null,
+                'expired' => false,
+            ]];
+        }
+
+        $freshBatches = [];
+        $expiredBatches = [];
+        $sumAllDated = 0;
+        foreach ($batches as $b) {
+            $sumAllDated += (int)$b['units'];
+            if ((string)$b['expiry_date'] >= $todayStr) {
+                $freshBatches[] = $b;
+            } else {
+                $expiredBatches[] = $b;
+            }
+        }
+
+        $undatedStock = max(0, $productUnits - $sumAllDated);
+        $remaining = $qty;
+        $allocations = [];
+
+        // (a) Non-expired batches
+        foreach ($freshBatches as $b) {
+            if ($remaining <= 0) break;
+            $bUnits = (int)$b['units'];
+            if ($bUnits <= 0) continue;
+            $take = min($remaining, $bUnits);
+            $allocations[] = [
+                'batch_id' => (int)$b['id'],
+                'qty' => $take,
+                'quantity' => $take,
+                'expiry_date' => $b['expiry_date'],
+                'expired' => false,
+            ];
+            $remaining -= $take;
+        }
+
+        // (b) Undated stock
+        if ($remaining > 0 && $undatedStock > 0) {
+            $takeUndated = min($remaining, $undatedStock);
+            $allocations[] = [
+                'batch_id' => null,
+                'qty' => $takeUndated,
+                'quantity' => $takeUndated,
+                'expiry_date' => null,
+                'expired' => false,
+            ];
+            $remaining -= $takeUndated;
+        }
+
+        // (c) Expired batches last
+        if ($remaining > 0) {
+            foreach ($expiredBatches as $b) {
+                if ($remaining <= 0) break;
+                $bUnits = (int)$b['units'];
+                if ($bUnits <= 0) continue;
+                $take = min($remaining, $bUnits);
+                $allocations[] = [
+                    'batch_id' => (int)$b['id'],
+                    'qty' => $take,
+                    'quantity' => $take,
+                    'expiry_date' => $b['expiry_date'],
+                    'expired' => true,
+                ];
+                $remaining -= $take;
+            }
+        }
+
+        // Any excess beyond physical stock in preview is treated as normal undated
+        if ($remaining > 0) {
+            $allocations[] = [
+                'batch_id' => null,
+                'qty' => $remaining,
+                'quantity' => $remaining,
+                'expiry_date' => null,
+                'expired' => false,
+            ];
+        }
+
         return $allocations;
     }
 

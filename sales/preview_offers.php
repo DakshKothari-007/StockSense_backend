@@ -26,6 +26,7 @@ require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../inventory/auth_helper.php";
 require_once __DIR__ . "/bundle_discount_helper.php";
 require_once __DIR__ . "/../includes/OfferHelper.php";
+require_once __DIR__ . "/../includes/BatchHelper.php";
 
 $pdo->exec("SET time_zone = '+05:30'");
 $owner = authenticateShopOwner($pdo);
@@ -85,6 +86,8 @@ try {
 
     $qtyByProductId = [];
     $priceByProductId = [];
+    $splitLines = [];
+    $previewItems = [];
     $totalCost = 0.0;
     $hasExpiryOffer = false;
 
@@ -106,10 +109,10 @@ try {
         }
 
         if ($productId > 0) {
-            $pStmt = $pdo->prepare("SELECT id, price, cost_price, units, expiry_date FROM products WHERE id = ? AND shop_owner_id = ? LIMIT 1");
+            $pStmt = $pdo->prepare("SELECT id, name, sku, price, cost_price, units, expiry_date FROM products WHERE id = ? AND shop_owner_id = ? LIMIT 1");
             $pStmt->execute([$productId, $shopOwnerId]);
         } else {
-            $pStmt = $pdo->prepare("SELECT id, price, cost_price, units, expiry_date FROM products WHERE sku = ? AND shop_owner_id = ? LIMIT 1");
+            $pStmt = $pdo->prepare("SELECT id, name, sku, price, cost_price, units, expiry_date FROM products WHERE sku = ? AND shop_owner_id = ? LIMIT 1");
             $pStmt->execute([$sku, $shopOwnerId]);
         }
         $product = $pStmt->fetch(PDO::FETCH_ASSOC);
@@ -123,16 +126,81 @@ try {
         $totalCost += round($qty * $lineCost, 2);
         $dbPrice = round((float)$product["price"], 2);
         $activeOffer = OfferHelper::activeOfferFor($pdo, $shopOwnerId, $product);
-        if ($activeOffer !== null && (float)$activeOffer["offer_price"] < $dbPrice) {
-            $hasExpiryOffer = true;
-            $priceByProductId[$pid] = (float)$activeOffer["offer_price"];
-        } else {
-            $priceByProductId[$pid] = $dbPrice;
+        $hasValidOffer = ($activeOffer !== null && (float)$activeOffer["offer_price"] < $dbPrice);
+
+        $allocations = BatchHelper::previewFifo($pdo, $shopOwnerId, $pid, $qty);
+        $offerBatchId = $hasValidOffer ? ($activeOffer["batch_id"] ?? null) : null;
+        $offerQty = 0;
+
+        if ($hasValidOffer) {
+            if ($offerBatchId !== null) {
+                foreach ($allocations as $al) {
+                    if ($al["batch_id"] !== null && (int)$al["batch_id"] === (int)$offerBatchId) {
+                        $offerQty += (int)$al["qty"];
+                    }
+                }
+            } else {
+                $offerQty = $qty;
+            }
         }
+        $offerQty = min($qty, max(0, $offerQty));
+        $normalQty = $qty - $offerQty;
+
+        $breakdown = [];
+        $lineTotalSum = 0.0;
+        if ($offerQty > 0 && $hasValidOffer) {
+            $hasExpiryOffer = true;
+            $offerPrice = (float)$activeOffer["offer_price"];
+            $offerTotal = round($offerQty * $offerPrice, 2);
+            $lineTotalSum += $offerTotal;
+            $splitLines[] = [
+                "product_id" => $pid,
+                "quantity" => $offerQty,
+                "unit_price" => $offerPrice,
+                "line_total" => $offerTotal,
+            ];
+            $breakdown[] = [
+                "qty" => $offerQty,
+                "unit_price" => $offerPrice,
+                "original_price" => $dbPrice,
+                "offer_discount_pct" => (float)$activeOffer["pct"],
+            ];
+        }
+        if ($normalQty > 0) {
+            $normalTotal = round($normalQty * $dbPrice, 2);
+            $lineTotalSum += $normalTotal;
+            $splitLines[] = [
+                "product_id" => $pid,
+                "quantity" => $normalQty,
+                "unit_price" => $dbPrice,
+                "line_total" => $normalTotal,
+            ];
+            $breakdown[] = [
+                "qty" => $normalQty,
+                "unit_price" => $dbPrice,
+                "original_price" => null,
+                "offer_discount_pct" => null,
+            ];
+        }
+
+        $priceByProductId[$pid] = ($offerQty > 0 && $normalQty === 0 && $hasValidOffer)
+            ? (float)$activeOffer["offer_price"]
+            : $dbPrice;
+
+        $previewItems[] = [
+            "product_id" => $pid,
+            "quantity" => $qty,
+            "unit_price" => ($offerQty > 0 && $normalQty === 0 && $hasValidOffer) ? (float)$activeOffer["offer_price"] : $dbPrice,
+            "original_price" => ($offerQty > 0 && $hasValidOffer) ? $dbPrice : null,
+            "offer_discount_pct" => ($offerQty > 0 && $hasValidOffer) ? (float)$activeOffer["pct"] : null,
+            "line_total" => round($lineTotalSum, 2),
+            "price_breakdown" => $breakdown,
+        ];
     }
 
-    $calc = calculate_bundle_discounts_for_items($pdo, $shopOwnerId, $qtyByProductId, $priceByProductId, $removedOfferIds);
+    $calc = calculate_bundle_discounts_for_items($pdo, $shopOwnerId, $qtyByProductId, $priceByProductId, $removedOfferIds, $splitLines);
     $calc = cap_bundle_discount_by_cost($calc, $totalCost, $hasExpiryOffer);
+    $calc["items"] = $previewItems;
 
     http_response_code(200);
     echo json_encode([

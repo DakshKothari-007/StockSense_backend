@@ -101,6 +101,10 @@ try {
     if ($migExit !== 0) {
         throw new RuntimeException("Migration 18 failed on test DB: " . implode("\n", $migOut));
     }
+    exec("set STOCKSENSE_DB_NAME={$testDb}&& \"{$phpBin}\" \"{$backendDir}/migrations/19_add_batch_id_to_offers_and_sales_items.php\" 2>&1", $migOut, $migExit);
+    if ($migExit !== 0) {
+        throw new RuntimeException("Migration 19 failed on test DB: " . implode("\n", $migOut));
+    }
 
     // 2. Start isolated PHP built-in server pointing to STOCKSENSE_DB_NAME=$testDb
     $cmd = "set STOCKSENSE_DB_NAME={$testDb}&& \"{$phpBin}\" -S 127.0.0.1:{$port} -t \"{$backendDir}\"";

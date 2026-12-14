@@ -55,14 +55,34 @@ function calculate_bundle_discounts_for_items(
     int $shopOwnerId,
     array $qtyByProductId,
     array $priceByProductId,
-    array $removedOfferIds = []
+    array $removedOfferIds = [],
+    array $splitLines = []
 ): array {
     $subtotal = 0.0;
-    foreach ($qtyByProductId as $pid => $qty) {
-        $unitPrice = (float)($priceByProductId[$pid] ?? 0.0);
-        $subtotal += round($qty * $unitPrice, 2);
+    $effectivePriceByProductId = $priceByProductId;
+    if (!empty($splitLines)) {
+        $lineTotalByPid = [];
+        foreach ($splitLines as $sl) {
+            $lt = round((float)($sl["line_total"] ?? 0.0), 2);
+            $subtotal += $lt;
+            $spid = (int)($sl["product_id"] ?? 0);
+            if ($spid > 0) {
+                $lineTotalByPid[$spid] = ($lineTotalByPid[$spid] ?? 0.0) + $lt;
+            }
+        }
+        $subtotal = round($subtotal, 2);
+        foreach ($qtyByProductId as $pid => $q) {
+            if ($q > 0 && isset($lineTotalByPid[$pid])) {
+                $effectivePriceByProductId[$pid] = round($lineTotalByPid[$pid] / $q, 2);
+            }
+        }
+    } else {
+        foreach ($qtyByProductId as $pid => $qty) {
+            $unitPrice = (float)($priceByProductId[$pid] ?? 0.0);
+            $subtotal += round($qty * $unitPrice, 2);
+        }
+        $subtotal = round($subtotal, 2);
     }
-    $subtotal = round($subtotal, 2);
 
     $removedSet = array_flip($removedOfferIds);
 
@@ -104,7 +124,7 @@ function calculate_bundle_discounts_for_items(
         $applications = min($qtyA, $qtyB);
         $storedCombined = round((float)$offer["combined_price"], 2);
         $storedOfferPrice = round((float)$offer["offer_price"], 2);
-        $currentCombined = round((float)($priceByProductId[$p1] ?? 0.0) + (float)($priceByProductId[$p2] ?? 0.0), 2);
+        $currentCombined = round((float)($effectivePriceByProductId[$p1] ?? 0.0) + (float)($effectivePriceByProductId[$p2] ?? 0.0), 2);
 
         if ($storedCombined > 0.0 && abs($currentCombined - $storedCombined) >= 0.01) {
             // Recompute from current selling prices using the offer's stored percentage (e.g. 10%)

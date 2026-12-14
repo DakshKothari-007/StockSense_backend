@@ -55,7 +55,7 @@ class OfferHelper {
 
         try {
             $stmt = $pdo->prepare("
-                SELECT id, plan_type, start_date, end_date, schedule_json, status
+                SELECT id, batch_id, plan_type, start_date, end_date, schedule_json, status
                 FROM product_offers
                 WHERE shop_owner_id = ? AND product_id = ? AND status = 'active'
                 ORDER BY id DESC
@@ -72,19 +72,41 @@ class OfferHelper {
 
         $todayDt = $today ?? ExpiryHelper::todayInKolkata();
         $todayStr = $todayDt->format('Y-m-d');
-
-        $units = (int)($product['units'] ?? 0);
-        if ($units <= 0) {
-            return null;
-        }
-
-        $expiryDate = isset($product['expiry_date']) ? trim((string)$product['expiry_date']) : '';
-        if ($expiryDate === '') {
-            self::completeActiveOffersForProduct($pdo, $shopOwnerId, $productId);
-            return null;
-        }
-
         $tz = new DateTimeZone('Asia/Kolkata');
+
+        $offerBatchId = $offer['batch_id'] !== null ? (int)$offer['batch_id'] : null;
+        $batchUnits = (int)($product['units'] ?? 0);
+        $expiryDate = isset($product['expiry_date']) ? trim((string)$product['expiry_date']) : '';
+
+        if ($offerBatchId !== null) {
+            try {
+                $bStmt = $pdo->prepare("
+                    SELECT id, units, expiry_date
+                    FROM product_batches
+                    WHERE id = ? AND shop_owner_id = ? AND product_id = ?
+                    LIMIT 1
+                ");
+                $bStmt->execute([$offerBatchId, $shopOwnerId, $productId]);
+                $bRow = $bStmt->fetch(PDO::FETCH_ASSOC);
+            } catch (PDOException $e) {
+                $bRow = false;
+            }
+            if (!$bRow || (int)$bRow['units'] <= 0 || empty($bRow['expiry_date'])) {
+                self::completeActiveOffersForProduct($pdo, $shopOwnerId, $productId);
+                return null;
+            }
+            $batchUnits = (int)$bRow['units'];
+            $expiryDate = trim((string)$bRow['expiry_date']);
+        } else {
+            if ($batchUnits <= 0) {
+                return null;
+            }
+            if ($expiryDate === '') {
+                self::completeActiveOffersForProduct($pdo, $shopOwnerId, $productId);
+                return null;
+            }
+        }
+
         $expDt = DateTimeImmutable::createFromFormat('!Y-m-d', $expiryDate, $tz);
         if (!$expDt) {
             self::completeActiveOffersForProduct($pdo, $shopOwnerId, $productId);
@@ -143,11 +165,15 @@ class OfferHelper {
 
         return [
             'offer_id' => (int)$offer['id'],
+            'batch_id' => $offerBatchId,
             'plan_type' => (string)$offer['plan_type'],
             'pct' => $effectivePct,
             'offer_price' => $offerPrice,
             'original_price' => $currentPrice,
             'ends_on' => (string)$offer['end_date'],
+            'batch_units' => $batchUnits,
+            'applies_to_units' => $batchUnits,
+            'batch_expiry_date' => $expiryDate,
         ];
     }
 
@@ -169,18 +195,61 @@ class OfferHelper {
         }
 
         $productId = (int)($product['id'] ?? 0);
-        $units = (int)($product['units'] ?? 0);
-        if ($units <= 0) {
+        $totalUnits = (int)($product['units'] ?? 0);
+        if ($totalUnits <= 0) {
             return ['ok' => false, 'code' => 422, 'error' => 'Cannot start an offer on a product with 0 units in stock.'];
         }
 
+        $todayDt = $today ?? ExpiryHelper::todayInKolkata();
+        $todayStr = $todayDt->format('Y-m-d');
+        $tz = new DateTimeZone('Asia/Kolkata');
+
+        $offerBatchId = null;
+        $batchUnits = $totalUnits;
+        $batchMfgDate = $product['mfg_date'] ?? null;
         $expiryDate = isset($product['expiry_date']) ? trim((string)$product['expiry_date']) : '';
+
+        // Check product_batches: tie to nearest non-expired dated batch; reject if nearest dated batch is expired or none
+        $hasBatchTable = true;
+        $anyBatchRow = false;
+        $nearestBatch = null;
+        try {
+            $anyStmt = $pdo->prepare("SELECT 1 FROM product_batches WHERE shop_owner_id = ? AND product_id = ? LIMIT 1");
+            $anyStmt->execute([$shopOwnerId, $productId]);
+            $anyBatchRow = (bool)$anyStmt->fetchColumn();
+
+            $nbStmt = $pdo->prepare("
+                SELECT id, units, mfg_date, expiry_date
+                FROM product_batches
+                WHERE shop_owner_id = ? AND product_id = ? AND units > 0 AND expiry_date IS NOT NULL
+                ORDER BY expiry_date ASC, id ASC
+                LIMIT 1
+            ");
+            $nbStmt->execute([$shopOwnerId, $productId]);
+            $nearestBatch = $nbStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+        } catch (PDOException $e) {
+            $hasBatchTable = false;
+        }
+
+        if ($hasBatchTable) {
+            if ($nearestBatch !== null) {
+                $nbExp = trim((string)$nearestBatch['expiry_date']);
+                if ($nbExp < $todayStr) {
+                    return ['ok' => false, 'code' => 422, 'error' => 'Cannot start an offer when the nearest dated batch is expired.'];
+                }
+                $offerBatchId = (int)$nearestBatch['id'];
+                $batchUnits = (int)$nearestBatch['units'];
+                $batchMfgDate = $nearestBatch['mfg_date'] ?? $batchMfgDate;
+                $expiryDate = $nbExp;
+            } elseif ($anyBatchRow) {
+                return ['ok' => false, 'code' => 422, 'error' => 'Product has no active dated batch.'];
+            }
+        }
+
         if ($expiryDate === '') {
             return ['ok' => false, 'code' => 422, 'error' => 'Product has no expiry date.'];
         }
 
-        $todayDt = $today ?? ExpiryHelper::todayInKolkata();
-        $tz = new DateTimeZone('Asia/Kolkata');
         $expDt = DateTimeImmutable::createFromFormat('!Y-m-d', $expiryDate, $tz);
         if (!$expDt) {
             return ['ok' => false, 'code' => 422, 'error' => 'Invalid product expiry date.'];
@@ -202,8 +271,16 @@ class OfferHelper {
         $hasCost = ($costRaw !== null && (float)$costRaw > 0.0);
         $costPrice = $hasCost ? (float)$costRaw : 0.0;
 
+        $batchProduct = array_merge($product, [
+            'units' => $batchUnits,
+            'total_units' => $totalUnits,
+            'batch_units' => $batchUnits,
+            'mfg_date' => $batchMfgDate,
+            'expiry_date' => $expiryDate,
+        ]);
+
         $avgDaily = ExpiryPlanner::getProductVelocity($pdo, $shopOwnerId, $productId);
-        $planArray = ExpiryPlanner::buildForProductArray($product, $avgDaily, [], $todayDt);
+        $planArray = ExpiryPlanner::buildForProductArray($batchProduct, $avgDaily, [], $todayDt);
 
         if (!empty($planArray['plans'][$planType]['rows'])) {
             $rawRows = $planArray['plans'][$planType]['rows'];
@@ -250,12 +327,13 @@ class OfferHelper {
             : $todayDt->format('Y-m-d');
 
         $ins = $pdo->prepare("
-            INSERT INTO product_offers (shop_owner_id, product_id, plan_type, start_date, end_date, schedule_json, status)
-            VALUES (?, ?, ?, ?, ?, ?, 'active')
+            INSERT INTO product_offers (shop_owner_id, product_id, batch_id, plan_type, start_date, end_date, schedule_json, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'active')
         ");
         $ins->execute([
             $shopOwnerId,
             $productId,
+            $offerBatchId,
             $planType,
             $startDate,
             $endDate,
@@ -274,6 +352,9 @@ class OfferHelper {
             'offer' => [
                 'offer_id' => $offerId,
                 'product_id' => $productId,
+                'batch_id' => $offerBatchId,
+                'applies_to_units' => $batchUnits,
+                'batch_expiry_date' => $expiryDate,
                 'plan_type' => $planType,
                 'start_date' => $startDate,
                 'end_date' => $endDate,

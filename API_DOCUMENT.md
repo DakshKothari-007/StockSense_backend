@@ -2350,3 +2350,23 @@ Updates a single dated batch's `expiry_date`, `mfg_date`, and/or `units`.
   - If `expiry_date` matches another batch on the same product, the batches are merged (`merged: true`).
   - Syncs `products.mfg_date` / `expiry_date` and closes any active offer whose `end_date` no longer matches `nearest expiry - 1`.
 - **Response 200**: `{ status: true, message, data: { merged, total_units, batch: { id, product_id, units, mfg_date, expiry_date, expiry_status, days_left } } }`.
+
+---
+
+## Offer Plan Phase 2: Batch-Tied Offers & Split Price Lines (Migration 19)
+
+### Schema (`product_offers.batch_id`, `sales_items.batch_id`)
+- **`product_offers.batch_id`** (`INT NULL`, indexed): Ties each offer to the nearest non-expired dated batch at start time. Backfilled on existing active offers where `offer.end_date = batch.expiry_date - 1` (unmatched active offers marked `completed`).
+- **`sales_items.batch_id`** (`INT NULL`): Records the batch ID for each split line.
+
+### Batch-Tied Offer Rules
+- **`POST offers/start.php`**: Ties the offer to the product's nearest **non-expired** dated batch (`units > 0`). Rejects (`422`) when the nearest dated batch is expired or when no active dated batch exists. Response `data.offer` includes `batch_id`, `applies_to_units`, and `batch_expiry_date`.
+- **Active check (`OfferHelper::activeOfferFor`)**: An offer is active only while `status = 'active'`, today is inside `start_date..end_date`, its `batch_id` exists with `units > 0` and `expiry_date >= today`, and `offer.end_date` matches `expectedEndDate(batch.expiry_date)`. Otherwise it is marked `completed` and ignored.
+- **Read endpoints** (`inventory/get_products.php`, `inventory/get_product_detail.php`, `inventory/expiry_plan.php`, `offers/active.php`): `active_offer` includes `batch_id`, `batch_units`, `applies_to_units`, and `batch_expiry_date`.
+
+### Split Price Lines (`sales/create.php`, `sales/preview_offers.php`, `sales/list.php`)
+- At billing (`sales/create.php`) and preview (`sales/preview_offers.php`), FIFO allocations determine how many units come from the offer's `batch_id`:
+  - Units drawn from the offer batch are charged at `offer_price` (`original_price`, `offer_discount_pct`, `offer_id`, `batch_id` populated).
+  - Remaining units (other batches, undated, or expired) are charged at normal `products.price` (`original_price = null`, `offer_id = null`).
+  - `sales/create.php` inserts up to two `sales_items` rows for that product; `sales/list.php` returns all stored split rows including `batch_id`.
+- **`POST sales/preview_offers.php`**: Returns `data.items` with `price_breakdown: [{ qty, unit_price, original_price, offer_discount_pct }]` per product line, and `subtotal` equals the exact sum of split line totals. Bundle discounts and the bundle cost cap use the split line totals.

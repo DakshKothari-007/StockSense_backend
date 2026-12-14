@@ -101,11 +101,14 @@ try {
     foreach (OfferHelper::activeOffersForShop($pdo, $shopOwnerId) as $ao) {
         $activeOffersByPid[(int)$ao["product_id"]] = [
             "offer_id" => $ao["offer_id"],
+            "batch_id" => $ao["batch_id"] ?? null,
             "plan_type" => $ao["plan_type"],
             "pct" => $ao["pct"],
             "offer_price" => $ao["offer_price"],
             "original_price" => $ao["original_price"],
             "ends_on" => $ao["ends_on"],
+            "applies_to_units" => $ao["applies_to_units"] ?? $ao["batch_units"] ?? null,
+            "batch_expiry_date" => $ao["batch_expiry_date"] ?? null,
         ];
     }
 

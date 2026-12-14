@@ -208,25 +208,11 @@ try {
         $prodId = (int)$product["id"];
         $qty = $item["quantity"];
 
-        // Rule 1: Ignore client unit_price, use products.price from DB (or active product offer price)
+        // Rule 1: Ignore client unit_price, use products.price from DB (or active product offer price on offer batch)
         $dbPrice = round((float)$product["price"], 2);
         $activeOffer = OfferHelper::activeOfferFor($pdo, $shopOwnerId, $product);
-        if ($activeOffer !== null && (float)$activeOffer["offer_price"] < $dbPrice) {
-            $unitPrice = (float)$activeOffer["offer_price"];
-            $originalPrice = $dbPrice;
-            $offerDiscountPct = (float)$activeOffer["pct"];
-            $offerId = (int)$activeOffer["offer_id"];
-            $hasExpiryOffer = true;
-        } else {
-            $unitPrice = $dbPrice;
-            $originalPrice = null;
-            $offerDiscountPct = null;
-            $offerId = null;
-        }
         $lineCost = max(0.0, (float)($product["cost_price"] ?? 0.0));
         $totalCost += round($qty * $lineCost, 2);
-        $lineTotal = round($qty * $unitPrice, 2);
-        $totalAmount += $lineTotal;
 
         // Rule 2: Atomic stock deduction
         // UPDATE products SET units = units - ? WHERE id=? AND shop_owner_id=? AND units >= ?
@@ -255,22 +241,72 @@ try {
             exit;
         }
 
-        BatchHelper::deductFifo($pdo, $shopOwnerId, $prodId, $qty);
+        $allocations = BatchHelper::deductFifo($pdo, $shopOwnerId, $prodId, $qty);
+
+        $offerBatchId = ($activeOffer !== null) ? ($activeOffer["batch_id"] ?? null) : null;
+        $hasValidOffer = ($activeOffer !== null && (float)$activeOffer["offer_price"] < $dbPrice);
+        $offerQty = 0;
+        $normalBatchId = null;
+
+        if ($hasValidOffer) {
+            if ($offerBatchId !== null) {
+                foreach ($allocations as $al) {
+                    if ($al["batch_id"] !== null && (int)$al["batch_id"] === (int)$offerBatchId) {
+                        $offerQty += (int)$al["qty"];
+                    } elseif ($normalBatchId === null && $al["batch_id"] !== null) {
+                        $normalBatchId = (int)$al["batch_id"];
+                    }
+                }
+            } else {
+                $offerQty = $qty;
+            }
+        } elseif (count($allocations) === 1 && $allocations[0]["batch_id"] !== null) {
+            $normalBatchId = (int)$allocations[0]["batch_id"];
+        }
+
+        $offerQty = min($qty, max(0, $offerQty));
+        $normalQty = $qty - $offerQty;
+
+        if ($offerQty > 0 && $hasValidOffer) {
+            $offerUnitPrice = (float)$activeOffer["offer_price"];
+            $offerLineTotal = round($offerQty * $offerUnitPrice, 2);
+            $totalAmount += $offerLineTotal;
+            $hasExpiryOffer = true;
+            $processedItems[] = [
+                "product_id" => $prodId,
+                "product_name" => $product["name"],
+                "sku" => $product["sku"],
+                "quantity" => $offerQty,
+                "unit_price" => $offerUnitPrice,
+                "original_price" => $dbPrice,
+                "offer_discount_pct" => (float)$activeOffer["pct"],
+                "offer_id" => (int)$activeOffer["offer_id"],
+                "batch_id" => $offerBatchId,
+                "line_total" => $offerLineTotal
+            ];
+        }
+
+        if ($normalQty > 0) {
+            $normalLineTotal = round($normalQty * $dbPrice, 2);
+            $totalAmount += $normalLineTotal;
+            $processedItems[] = [
+                "product_id" => $prodId,
+                "product_name" => $product["name"],
+                "sku" => $product["sku"],
+                "quantity" => $normalQty,
+                "unit_price" => $dbPrice,
+                "original_price" => null,
+                "offer_discount_pct" => null,
+                "offer_id" => null,
+                "batch_id" => $normalBatchId,
+                "line_total" => $normalLineTotal
+            ];
+        }
 
         $qtyByProductId[$prodId] = ($qtyByProductId[$prodId] ?? 0) + $qty;
-        $priceByProductId[$prodId] = $unitPrice;
-
-        $processedItems[] = [
-            "product_id" => $prodId,
-            "product_name" => $product["name"],
-            "sku" => $product["sku"],
-            "quantity" => $qty,
-            "unit_price" => $unitPrice,
-            "original_price" => $originalPrice,
-            "offer_discount_pct" => $offerDiscountPct,
-            "offer_id" => $offerId,
-            "line_total" => $lineTotal
-        ];
+        $priceByProductId[$prodId] = ($offerQty > 0 && $normalQty === 0 && $hasValidOffer)
+            ? (float)$activeOffer["offer_price"]
+            : $dbPrice;
     }
 
     StockStatusHelper::syncProductStatuses($pdo, array_keys($qtyByProductId));
@@ -280,7 +316,8 @@ try {
         $shopOwnerId,
         $qtyByProductId,
         $priceByProductId,
-        $removedOfferIds
+        $removedOfferIds,
+        $processedItems
     );
     $discountCalc = cap_bundle_discount_by_cost($discountCalc, $totalCost, $hasExpiryOffer);
     $subtotal = $discountCalc["subtotal"];
@@ -321,8 +358,8 @@ try {
 
     // 8. Insert into sales_items
     $insertItem = $pdo->prepare("
-        INSERT INTO sales_items (sale_id, product_id, quantity, unit_price, original_price, offer_discount_pct, offer_id, line_total)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO sales_items (sale_id, product_id, quantity, unit_price, original_price, offer_discount_pct, offer_id, batch_id, line_total)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ");
     foreach ($processedItems as $pi) {
         $insertItem->execute([
@@ -333,6 +370,7 @@ try {
             $pi["original_price"],
             $pi["offer_discount_pct"],
             $pi["offer_id"],
+            $pi["batch_id"] ?? null,
             $pi["line_total"]
         ]);
     }
