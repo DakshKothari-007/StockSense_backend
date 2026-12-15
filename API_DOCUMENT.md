@@ -2315,6 +2315,11 @@ Lists the shop's currently valid active offers with today's `pct` and `offer_pri
 - **CLI Flags**: `--test=1`, `--owner_id=ID`, `--force=1`.
 - **Behaviour**: Emits an in-app notification (`type: "offer"`, `key: "offer:daily:YYYY-MM-DD"`) and push notification (`"Today's offers: Bread 10% off ₹41, ..."` up to 5 items + `"and N more"`), deduped once per shop per day.
 
+### Daily Expiry Alerts (`cron/daily_expiry_alerts.php`)
+- **Schedule**: Daily at 8:00 AM IST (`cron/run_daily_expiry_alerts.bat`; Linux: `0 8 * * * php /path/cron/daily_expiry_alerts.php`).
+- **CLI Flags**: `--test=1`, `--owner_id=ID`, `--force=1` (clears today's `expiry:expired:{date}` and `expiry:urgent:{date}` rows in `push_log` for the target shop).
+- **Behaviour**: Runs `sync_and_trigger_expiry_alerts()` for **every** shop owner in `owner_account`, logging `expired`, `urgent`, and `watch` counts and triggering `PushNotifier::triggerExpiryAlerts()` (`expiry:expired:YYYY-MM-DD`, `expiry:urgent:YYYY-MM-DD`) once per shop per bucket per day.
+
 ---
 
 ## Batch-Wise Expiry (Migration 18)

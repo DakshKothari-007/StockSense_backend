@@ -10,47 +10,26 @@ require_once __DIR__ . "/../includes/OfferHelper.php";
 date_default_timezone_set('Asia/Kolkata');
 
 /**
- * Generates live notifications from current store data, cleans up resolved state keys,
- * and merges with user read/dismissed states.
+ * Computes expired, urgent (0-10d), and watch (11-30d) product counts for a shop,
+ * builds the aggregated in-app expiry notifications, and fires PushNotifier::triggerExpiryAlerts()
+ * for expired/urgent buckets (deduped once per shop per bucket per day).
  *
- * @param PDO $pdo
- * @param int $shopOwnerId
- * @param array $options ['type' => string, 'unread_only' => bool, 'limit' => int, 'page' => int]
- * @return array ['items' => array, 'unread_count' => int, 'total_count' => int]
+ * @return array{expired_count:int, urgent_count:int, watch_count:int, notifications:array, push_results:array}
  */
-function get_shop_notifications(PDO $pdo, int $shopOwnerId, array $options = []): array {
-    $typeFilter = $options['type'] ?? '';
-    $unreadOnly = !empty($options['unread_only']);
-    $limit = isset($options['limit']) ? min(max((int)$options['limit'], 1), 50) : 50;
-    $page = isset($options['page']) ? max((int)$options['page'], 1) : 1;
-    $offset = ($page - 1) * $limit;
-
-    // Fetch dynamic shop settings
-    $settings = get_shop_settings($pdo, $shopOwnerId);
-    $lowStockEnabled = !empty($settings['low_stock_alerts']);
-    $aiRecsEnabled = !empty($settings['ai_recommendations']);
-    $dailySalesEnabled = !empty($settings['daily_sales_summary']);
-
-    $leadDays = (int)($settings['lead_time_days'] ?? 2);
-    $safetyDays = (int)($settings['safety_days'] ?? 3);
-    $coverDays = (int)($settings['cover_days'] ?? 7);
-    $slowMovingThreshold = (int)($settings['slow_moving_threshold_days'] ?? 60);
-    $targetCoverDays = $leadDays + $safetyDays + $coverDays; // e.g. 12 days
+function sync_and_trigger_expiry_alerts(PDO $pdo, int $shopOwnerId, ?string $dateStr = null): array {
+    $todayDt = ExpiryHelper::todayInKolkata();
+    $currentDate = $dateStr ?: $todayDt->format('Y-m-d');
+    $expToday = $todayDt->format('Y-m-d');
+    $expUrgentEnd = $todayDt->modify('+' . ExpiryHelper::EXPIRY_URGENT_DAYS . ' days')->format('Y-m-d');
+    $expWatchEnd = $todayDt->modify('+' . ExpiryHelper::EXPIRY_WATCH_DAYS . ' days')->format('Y-m-d');
 
     $notifications = [];
-    $activeLowStockKeys = [];
-    $activeSlowMovingKeys = [];
-    $currentDate = date('Y-m-d');
+    $pushResults = [];
+    $expiredCount = 0;
+    $urgentCount = 0;
+    $watchCount = 0;
 
-    // -------------------------------------------------------------
-    // 00. AGGREGATED EXPIRY NOTIFICATIONS (once per day per shop)
-    // -------------------------------------------------------------
     try {
-        $todayDt = ExpiryHelper::todayInKolkata();
-        $expToday = $todayDt->format('Y-m-d');
-        $expUrgentEnd = $todayDt->modify('+' . ExpiryHelper::EXPIRY_URGENT_DAYS . ' days')->format('Y-m-d');
-        $expWatchEnd = $todayDt->modify('+' . ExpiryHelper::EXPIRY_WATCH_DAYS . ' days')->format('Y-m-d');
-
         $stmtExp = $pdo->prepare("
             SELECT
                 COALESCE(SUM(CASE WHEN units > 0 AND expiry_date IS NOT NULL AND expiry_date < ? THEN 1 ELSE 0 END), 0) AS expired_count,
@@ -116,10 +95,60 @@ function get_shop_notifications(PDO $pdo, int $shopOwnerId, array $options = [])
         }
 
         if ($urgentCount > 0 || $expiredCount > 0) {
-            PushNotifier::triggerExpiryAlerts($pdo, $shopOwnerId, $urgentCount, $expiredCount, $currentDate);
+            $pushResults = PushNotifier::triggerExpiryAlerts($pdo, $shopOwnerId, $urgentCount, $expiredCount, $currentDate);
         }
     } catch (Throwable $e) {
         // Ignore if mfg_date/expiry_date columns are not migrated yet
+    }
+
+    return [
+        'expired_count' => $expiredCount,
+        'urgent_count' => $urgentCount,
+        'watch_count' => $watchCount,
+        'notifications' => $notifications,
+        'push_results' => $pushResults,
+    ];
+}
+
+/**
+ * Generates live notifications from current store data, cleans up resolved state keys,
+ * and merges with user read/dismissed states.
+ *
+ * @param PDO $pdo
+ * @param int $shopOwnerId
+ * @param array $options ['type' => string, 'unread_only' => bool, 'limit' => int, 'page' => int]
+ * @return array ['items' => array, 'unread_count' => int, 'total_count' => int]
+ */
+function get_shop_notifications(PDO $pdo, int $shopOwnerId, array $options = []): array {
+    $typeFilter = $options['type'] ?? '';
+    $unreadOnly = !empty($options['unread_only']);
+    $limit = isset($options['limit']) ? min(max((int)$options['limit'], 1), 50) : 50;
+    $page = isset($options['page']) ? max((int)$options['page'], 1) : 1;
+    $offset = ($page - 1) * $limit;
+
+    // Fetch dynamic shop settings
+    $settings = get_shop_settings($pdo, $shopOwnerId);
+    $lowStockEnabled = !empty($settings['low_stock_alerts']);
+    $aiRecsEnabled = !empty($settings['ai_recommendations']);
+    $dailySalesEnabled = !empty($settings['daily_sales_summary']);
+
+    $leadDays = (int)($settings['lead_time_days'] ?? 2);
+    $safetyDays = (int)($settings['safety_days'] ?? 3);
+    $coverDays = (int)($settings['cover_days'] ?? 7);
+    $slowMovingThreshold = (int)($settings['slow_moving_threshold_days'] ?? 60);
+    $targetCoverDays = $leadDays + $safetyDays + $coverDays; // e.g. 12 days
+
+    $notifications = [];
+    $activeLowStockKeys = [];
+    $activeSlowMovingKeys = [];
+    $currentDate = date('Y-m-d');
+
+    // -------------------------------------------------------------
+    // 00. AGGREGATED EXPIRY NOTIFICATIONS (once per day per shop)
+    // -------------------------------------------------------------
+    $expirySync = sync_and_trigger_expiry_alerts($pdo, $shopOwnerId, $currentDate);
+    foreach ($expirySync['notifications'] as $expNotif) {
+        $notifications[] = $expNotif;
     }
 
     // -------------------------------------------------------------
