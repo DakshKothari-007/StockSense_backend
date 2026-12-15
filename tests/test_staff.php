@@ -249,6 +249,7 @@ try {
         ['GET', '/inventory/export_products.php', null],
         ['GET', '/inventory/expiry_plan.php', null],
         ['POST', '/inventory/batch_update.php', ['batch_id' => 1]],
+        ['POST', '/inventory/batch_assign_date.php', ['product_id' => $prodAId]],
         ['POST', '/inventory/write_off_expired.php', ['product_id' => $prodAId]],
         ['POST', '/inventory/import_inventory.php', []],
         ['POST', '/notifications/dismiss.php', []],

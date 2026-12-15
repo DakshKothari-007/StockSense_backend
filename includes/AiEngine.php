@@ -2717,9 +2717,9 @@ EOT;
                 $period = 'yesterday';
             } elseif (self::matchesAnyKeyword($lower, ['highest sales', 'best day', 'sabse zyada bikri wala din', 'அதிக விற்பனை நாள்'])) {
                 $period = 'best_day';
-            } elseif (self::matchesAnyKeyword($lower, ['month', 'महीना', 'महिना', 'महीने', 'mahina', 'mahine', 'மாதம்', 'இந்த மாதம்', 'maatham', 'last 30 days'])) {
+            } elseif (self::matchesAnyKeyword($lower, ['month', 'monthly', 'महीना', 'महिना', 'महीने', 'mahina', 'mahine', 'மாதம்', 'இந்த மாதம்', 'maatham', 'last 30 days', 'past 30 days', '30 days'])) {
                 $period = 'month';
-            } elseif (self::matchesAnyKeyword($lower, ['week', 'हफ्ता', 'सप्ताह', 'हफ्ते', 'hafta', 'hafte', 'வாரம்', 'இந்த வாரம்', 'vaaram', 'last 7 days'])) {
+            } elseif (self::matchesAnyKeyword($lower, ['week', 'weekly', 'हफ्ता', 'सप्ताह', 'हफ्ते', 'hafta', 'hafte', 'வாரம்', 'இந்த வாரம்', 'vaaram', 'last 7 days', 'past 7 days', '7 days'])) {
                 $period = 'week';
             }
 

@@ -2221,7 +2221,7 @@ Returns the authenticated caller's session identity (`role`: `"owner"` or `"staf
   - `sales/create.php` (records `created_by_staff_id`), `sales/preview_offers.php`, `sales/list.php` (includes `staff_name` / `billed_by`), `sales/summary.php`
   - `inventory/get_products.php`, `inventory/get_product_detail.php` (read-only; `cost_price`, `raw_cost_price`, `estimatedCost` omitted)
   - `reorder/orders.php` (`total_estimated_cost`, `cost_price`, `line_estimated_cost` omitted), `reorder/receive.php` (records `received_by_staff_id`)
-- **Denied (`403 Not allowed for staff`)**: All `ai/*`, `dashboard/*`, `import/*`, `insights/*`, `offers/*`, `notifications/*`, `settings/*`, `staff/*`, `inventory/add_product.php`, `inventory/update_product.php`, `inventory/delete_product.php`, `inventory/export_products.php`, `inventory/import_inventory.php`, `inventory/batch_update.php`, `inventory/write_off_expired.php`, `inventory/expiry_plan.php`, `reorder/list.php`, `reorder/create_order.php`, `reorder/cancel.php`, `reorder/delete.php`, `sales/import.php`, `sales/product_history.php`, `auth/profile.php`, `auth/update_profile.php`, `auth/update_shop.php`, `auth/update_avatar.php`, `auth/remove_avatar.php`, `auth/delete_account.php`, `auth/change_password.php`, `auth/get_settings.php`, `auth/update_settings.php`.
+- **Denied (`403 Not allowed for staff`)**: All `ai/*`, `dashboard/*`, `import/*`, `insights/*`, `offers/*`, `notifications/*`, `settings/*`, `staff/*`, `inventory/add_product.php`, `inventory/update_product.php`, `inventory/delete_product.php`, `inventory/export_products.php`, `inventory/import_inventory.php`, `inventory/batch_update.php`, `inventory/batch_assign_date.php`, `inventory/write_off_expired.php`, `inventory/expiry_plan.php`, `reorder/list.php`, `reorder/create_order.php`, `reorder/cancel.php`, `reorder/delete.php`, `sales/import.php`, `sales/product_history.php`, `auth/profile.php`, `auth/update_profile.php`, `auth/update_shop.php`, `auth/update_avatar.php`, `auth/remove_avatar.php`, `auth/delete_account.php`, `auth/change_password.php`, `auth/get_settings.php`, `auth/update_settings.php`.
 
 ### `GET staff/home.php`
 Returns a read-only home summary for the logged-in staff member (or shop owner). Allowed for both `role = "staff"` and `role = "owner"`. Never includes `cost_price`, `profit`, `margin`, or trend data.
@@ -2337,7 +2337,7 @@ Lists the shop's currently valid active offers with today's `pct` and `offer_pri
 - **`GET inventory/expiry_plan.php` (list items)**:
   - `total_units`, `batch_units`.
 - **`GET inventory/get_product_detail.php`**:
-  - `total_units`, `usable_units`, `expired_units`, `batch_units`, and `batches`: `[{ id, units, mfg_date, expiry_date, expiry_status, days_left }]` (ordered by `expiry_date ASC, id ASC`, only `units > 0`).
+  - `total_units`, `usable_units`, `expired_units`, `undated_units`, `batch_units`, and `batches`: `[{ id, units, mfg_date, expiry_date, expiry_status, days_left }]` (ordered by `expiry_date ASC, id ASC`, only `units > 0`).
 - **`GET reorder/list.php`**:
   - `usable_units`, `expired_units` on each item (`current_stock` reflects `usable_units`, and `reason` notes when units are expired).
 
@@ -2350,6 +2350,15 @@ Updates a single dated batch's `expiry_date`, `mfg_date`, and/or `units`.
   - If `expiry_date` matches another batch on the same product, the batches are merged (`merged: true`).
   - Syncs `products.mfg_date` / `expiry_date` and closes any active offer whose `end_date` no longer matches `nearest expiry - 1`.
 - **Response 200**: `{ status: true, message, data: { merged, total_units, batch: { id, product_id, units, mfg_date, expiry_date, expiry_status, days_left } } }`.
+
+### `POST inventory/batch_assign_date.php` (Owner-Only — `403` for Staff)
+Assigns an expiry date (and optional manufacturing date) to undated units of a product, moving them into a dated batch without changing `products.units`.
+- **Body**: `{ "product_id": 12, "expiry_date": "2026-12-30", "mfg_date"?: "2026-12-01", "units"?: 5 }`
+- **Rules**:
+  - Validates shop ownership (`404` if not found) and dates via `ExpiryHelper::validateDates` (`422` if invalid or `expiry_date < mfg_date`; past `expiry_date` is allowed and counts those units as expired).
+  - `undated_units = max(0, products.units - SUM(dated batch units))`. `units` defaults to all undated units; rejects (`422`) if `undated_units == 0`, `units <= 0`, or `units > undated_units`.
+  - Uses `BatchHelper::addBatch(..., 'manual')` (merges if a batch with the same `expiry_date` exists) and `BatchHelper::syncProduct(...)` inside a transaction.
+- **Response 200**: `{ status: true, message, data: { product_id, assigned_units, total_units, usable_units, expired_units, undated_units, batches } }`.
 
 ---
 

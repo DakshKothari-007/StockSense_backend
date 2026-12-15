@@ -155,6 +155,11 @@ try {
     $activeOffer = OfferHelper::activeOfferFor($pdo, $shopOwnerId, $product);
     $batches = BatchHelper::getBatchesForProduct($pdo, $shopOwnerId, (int)$product["id"]);
     $batchUnits = !empty($batches) ? (int)$batches[0]["units"] : null;
+    $datedBatchSum = 0;
+    foreach ($batches as $b) {
+        $datedBatchSum += (int)$b["units"];
+    }
+    $undatedUnits = max(0, $units - $datedBatchSum);
 
     $productData = array_merge([
         "id" => (string)$product["id"],
@@ -172,6 +177,7 @@ try {
         "total_units" => $units,
         "usable_units" => $usableUnits,
         "expired_units" => $expiredUnits,
+        "undated_units" => $undatedUnits,
         "batch_units" => $batchUnits,
         "batches" => $batches,
         "status" => $status,

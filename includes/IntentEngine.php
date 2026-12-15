@@ -732,8 +732,8 @@ class IntentEngine {
             return false;
         }
 
-        // Exclude explicit user-shop personal inventory references and low-stock / expiry queries
-        if (preg_match('/\b(my\s+stock|my\s+sales?|my\s+inventory|my\s+shop|my\s+store|my\s+orders?|my\s+profit|my\s+margin|meri\s+sale|mera\s+stock|hamari\s+bikri|reorder\s+list|low\s+(?:in|on)\s+stock|running\s+low|low\s+stock|short\s+on\s+stock|stock\s+is\s+low|what\s+is\s+low|expir(?:e|es|ed|ing|y)|best\s+before|use\s+by)\b|(मेरा\s+स्टॉक|मेरी\s+बिक्री|कम\s+स्टॉक|स्टॉक\s+कम|क्या\s+कम\s+है|एक्सपायर|खराब|என்\s+விற்பனை|என்\s+இருப்பு|குறைவான\s+இருப்பு|இருப்பு\s+குறைவு|ஸ்டாக்\s+குறைவு|காலாவதி)/iu', $t)) {
+        // Exclude explicit user-shop personal inventory/sales references, time-windowed sales queries, and low-stock / expiry queries
+        if (preg_match('/\b((?:my|our)\s+(?:stock|sales?|revenue|collection|turnover|billing|inventory|shop|store|orders?|profit|margin|past|last|this|today|yesterday)|meri\s+sale|mera\s+stock|hamari\s+bikri|reorder\s+list|low\s+(?:in|on)\s+stock|running\s+low|low\s+stock|short\s+on\s+stock|stock\s+is\s+low|what\s+is\s+low|expir(?:e|es|ed|ing|y)|best\s+before|use\s+by|(?:past|last|this)\s+(?:\d+\s+days?|week|month)|(?:today(?:\'s)?|yesterday(?:\'s)?|weekly|monthly)\s+(?:sales?|revenue|collection|turnover|billing)|(?:sales?|revenue|collection|turnover)\s+(?:amount|total|today|yesterday|this\s+week|this\s+month|(?:last|past)\s+\d+\s+days?))\b|(मेरा\s+स्टॉक|मेरी\s+बिक्री|कम\s+स्टॉक|स्टॉक\s+कम|क्या\s+कम\s+है|एक्सपायर|खराब|என்\s+விற்பனை|என்\s+இருப்பு|குறைவான\s+இருப்பு|இருப்பு\s+குறைவு|ஸ்டாக்\s+குறைவு|காலாவதி)/iu', $t)) {
             return false;
         }
 
