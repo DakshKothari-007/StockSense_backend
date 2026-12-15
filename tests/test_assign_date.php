@@ -54,8 +54,11 @@ function httpReq(string $method, string $url, $payload = null, ?string $token = 
     return ['code' => $code, 'body' => $body, 'json' => json_decode((string)$body, true)];
 }
 
+require_once __DIR__ . '/test_db_helper.php';
 $serverProc = null;
 $rootPdo = null;
+$tempFiles = [];
+$cleanupTestEnv = testDbRegisterCleanup($testDb, $host, $dbUser, $dbPass, $serverProc, $tempFiles, $rootPdo);
 
 try {
     $rootPdo = new PDO("mysql:host={$host};charset=utf8mb4", $dbUser, $dbPass, [
@@ -221,11 +224,5 @@ try {
     echo "\nSummary: {$passed} passed, {$failed} failed\n";
     exit($failed > 0 ? 1 : 0);
 } finally {
-    if ($serverProc) {
-        proc_terminate($serverProc);
-        proc_close($serverProc);
-    }
-    if ($rootPdo) {
-        $rootPdo->exec("DROP DATABASE IF EXISTS `{$testDb}`");
-    }
+    $cleanupTestEnv();
 }

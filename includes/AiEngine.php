@@ -9,6 +9,7 @@ require_once __DIR__ . "/OllamaClient.php";
 require_once __DIR__ . "/AiClientFactory.php";
 require_once __DIR__ . "/IntentEngine.php";
 require_once __DIR__ . "/AdvisorEngine.php";
+require_once __DIR__ . "/PeriodParser.php";
 
 /**
  * AiEngine: Core AI Orchestrator for Dukaan Mitra.
@@ -837,18 +838,27 @@ EOT;
         $bills = (int)($summary['total_bills'] ?? 0);
         $units = (int)($summary['total_units_sold'] ?? 0);
 
+        $fromDate = $summary['from_date'] ?? null;
+        $toDate = $summary['to_date'] ?? null;
+        $rangeText = ($fromDate && $toDate) ? PeriodParser::formatDateRange($fromDate, $toDate) : null;
+        $periodLabel = $summary['period_label'] ?? ucfirst($period);
+        $assumed = !empty($summary['assumed']);
+        $firstSaleNote = '';
+        if (!empty($summary['range_before_first_sale']) && !empty($summary['first_sale_date'])) {
+            $fsDt = DateTimeImmutable::createFromFormat('!Y-m-d', (string)$summary['first_sale_date'], new DateTimeZone('Asia/Kolkata'));
+            $fsStr = $fsDt ? $fsDt->format('j M Y') : (string)$summary['first_sale_date'];
+            $firstSaleNote = "\nYour first sale is on {$fsStr}.";
+        }
+
         $topName = !empty($topItem) ? ($topItem['name'] ?? null) : null;
         $topUnits = !empty($topItem) ? (int)($topItem['units_sold'] ?? 0) : 0;
 
         if ($lang === 'hi') {
-            if ($period === 'week') {
-                $pText = "इस हफ्ते की बिक्री";
-            } elseif ($period === 'month') {
-                $pText = "इस महीने की बिक्री";
-            } else {
-                $pText = "आज की बिक्री";
-            }
+            $pText = $rangeText ? "{$periodLabel} ({$rangeText})" : $periodLabel;
             $answer = "{$pText}: {$rev} ({$bills} बिल, {$units} पीस बिके)।";
+            if ($firstSaleNote !== '') {
+                $answer .= $firstSaleNote;
+            }
             if ($topName) {
                 $answer .= "\nसबसे ज्यादा बिका: {$topName} ({$topUnits} पीस)।";
             }
@@ -859,14 +869,11 @@ EOT;
                 ['label' => 'धीमे बिकने वाले', 'message' => 'कौन से उत्पाद नहीं बिक रहे हैं?']
             ];
         } elseif ($lang === 'ta') {
-            if ($period === 'week') {
-                $pText = "இந்த வார விற்பனை";
-            } elseif ($period === 'month') {
-                $pText = "இந்த மாத விற்பனை";
-            } else {
-                $pText = "இன்றைய விற்பனை";
-            }
+            $pText = $rangeText ? "{$periodLabel} ({$rangeText})" : $periodLabel;
             $answer = "{$pText}: {$rev} ({$bills} பில்கள், {$units} பொருட்கள் விற்றன).";
+            if ($firstSaleNote !== '') {
+                $answer .= $firstSaleNote;
+            }
             if ($topName) {
                 $answer .= "\nஅதிகம் விற்றது: {$topName} ({$topUnits} பொருட்கள்).";
             }
@@ -877,8 +884,15 @@ EOT;
                 ['label' => 'விற்காத பொருட்கள்', 'message' => 'விற்காத பொருட்கள் எவை?']
             ];
         } else {
-            $periodName = ucfirst($period);
-            $answer = "{$periodName}'s sales: {$rev} across {$bills} bill" . ($bills == 1 ? '' : 's') . " ({$units} units sold).";
+            if ($assumed && ($summary['period_kind'] ?? $period) === 'today') {
+                $heading = "Today's sales" . ($rangeText ? " ({$rangeText})" : '');
+            } else {
+                $heading = $rangeText ? "{$periodLabel} ({$rangeText})" : $periodLabel;
+            }
+            $answer = "{$heading}: {$rev} across {$bills} bill" . ($bills == 1 ? '' : 's') . " ({$units} units sold).";
+            if ($firstSaleNote !== '') {
+                $answer .= $firstSaleNote;
+            }
             if ($topName) {
                 $answer .= "\nTop seller: {$topName} ({$topUnits} units).";
             }
@@ -895,6 +909,20 @@ EOT;
             'cards' => $cards,
             'actions' => $actions,
             'suggestions' => $suggestions
+        ];
+    }
+
+    public static function formatUnknownPeriodResponse(string $lang): array {
+        return [
+            'answer' => "Which period do you mean? For example: today, this week, past 30 days, this month.",
+            'cards' => [],
+            'actions' => [['label' => 'View sales report', 'target' => 'sales']],
+            'suggestions' => [
+                ['label' => 'Today', 'message' => "What is today's sales?"],
+                ['label' => 'This week', 'message' => 'What is this week sales?'],
+                ['label' => 'Past 30 days', 'message' => 'What is past 30 days sales?'],
+                ['label' => 'This month', 'message' => 'What is this month sales?'],
+            ]
         ];
     }
 
@@ -2704,33 +2732,39 @@ EOT;
             return self::formatOpenOrdersResponse($count, $res['cards'] ?? [], $lang);
         }
 
-        // 16. Sales Summary Intent (supports yesterday, specific date, best day, and categories)
+        // 16. Sales Summary Intent (unified via PeriodParser)
         if (self::matchesAnyKeyword($lower, $salesKeywords) || preg_match('/\b(yesterday|highest\s+sales|best\s+day|kal\s+kitn|நேற்று|2026-\d{2}-\d{2})\b/iu', $lower)) {
-            $period = 'today';
-            $date = null;
-            $cat = null;
-
-            if (preg_match('/(\d{4}-\d{2}-\d{2})/', $lower, $mDate)) {
-                $period = $mDate[1];
-                $date = $mDate[1];
-            } elseif (self::matchesAnyKeyword($lower, ['yesterday', 'कल', 'நேற்று', 'kal', 'netru', 'yest'])) {
-                $period = 'yesterday';
-            } elseif (self::matchesAnyKeyword($lower, ['highest sales', 'best day', 'sabse zyada bikri wala din', 'அதிக விற்பனை நாள்'])) {
-                $period = 'best_day';
-            } elseif (self::matchesAnyKeyword($lower, ['month', 'monthly', 'महीना', 'महिना', 'महीने', 'mahina', 'mahine', 'மாதம்', 'இந்த மாதம்', 'maatham', 'last 30 days', 'past 30 days', '30 days'])) {
-                $period = 'month';
-            } elseif (self::matchesAnyKeyword($lower, ['week', 'weekly', 'हफ्ता', 'सप्ताह', 'हफ्ते', 'hafta', 'hafte', 'வாரம்', 'இந்த வாரம்', 'vaaram', 'last 7 days', 'past 7 days', '7 days'])) {
-                $period = 'week';
+            $parsed = PeriodParser::parse($trimmed);
+            if ($parsed['kind'] === 'unknown_period') {
+                return self::formatUnknownPeriodResponse($lang);
             }
 
+            $cat = null;
             if (stripos($lower, 'snack') !== false) $cat = 'Snacks';
             elseif (stripos($lower, 'dairy') !== false) $cat = 'Dairy';
             elseif (stripos($lower, 'staple') !== false) $cat = 'Staples';
 
-            $res = AiTools::getSalesSummary($pdo, $shopId, $period, $date, $cat);
-            $topRes = AiTools::topSellingProducts($pdo, $shopId, ($period === 'yesterday' || $date || $period === 'best_day') ? 'month' : $period);
+            if ($parsed['kind'] === 'best_day') {
+                $res = AiTools::getSalesSummary($pdo, $shopId, 'best_day', null, $cat);
+                $topRes = AiTools::topSellingProducts($pdo, $shopId, 'month');
+            } else {
+                $res = AiTools::getSalesSummary(
+                    $pdo,
+                    $shopId,
+                    $parsed['kind'],
+                    null,
+                    $cat,
+                    $parsed['from'],
+                    $parsed['to'],
+                    $parsed['label'],
+                    $parsed['kind']
+                );
+                $topRes = AiTools::topSellingProducts($pdo, $shopId, $parsed['kind'], $parsed['from'], $parsed['to']);
+            }
+            $summaryResult = $res['result'] ?? [];
+            $summaryResult['assumed'] = $parsed['assumed'];
             $topItem = $topRes['result']['products'][0] ?? null;
-            return self::formatSalesResponse($res['result'] ?? [], $topItem, $res['cards'] ?? [], $period, $lang);
+            return self::formatSalesResponse($summaryResult, $topItem, $res['cards'] ?? [], $parsed['kind'], $lang);
         }
 
         // 17. Multi-Layer IntentEngine Semantic Concept Resolution (Layers A & B, 0 model latency)
@@ -2755,7 +2789,8 @@ EOT;
         int $shopId,
         string $cacheKey,
         array $rawResult,
-        array $config
+        array $config,
+        bool $shouldCache = true
     ): array {
         $finalAnswer = $rawResult['answer'] ?? '';
         $collectedCards = $rawResult['cards'] ?? [];
@@ -2816,10 +2851,12 @@ EOT;
             $result['expired_items'] = $rawResult['expired_items'];
         }
 
-        // Increment usage and store in cache (5 minutes TTL)
+        // Increment usage and store in cache (skip caching live SQL/shop-data responses)
         self::incrementUsage($pdo, $shopId);
-        $ttl = (int)($config['cache_ttl_chat'] ?? 300);
-        self::setCachedResponse($pdo, $shopId, $cacheKey, 'chat', $result, $ttl);
+        if ($shouldCache) {
+            $ttl = (int)($config['cache_ttl_chat'] ?? 300);
+            self::setCachedResponse($pdo, $shopId, $cacheKey, 'chat', $result, $ttl);
+        }
 
         return $result;
     }
@@ -2865,16 +2902,21 @@ EOT;
             throw new Exception($rateCheck['error'], 429);
         }
 
-        // 2. Cache check (5 minutes, keyed on message + history context + language hint)
+        // 2. Cache check (keyed on message + history + language + provider + today's date + parsed period; never serve stale direct SQL sales)
         $historyContext = '';
         if (!empty($history)) {
             $lastH = end($history);
             $historyContext = ($lastH['role'] ?? '') . ':' . ($lastH['text'] ?? '');
         }
-        $cacheKey = 'chat_' . md5(mb_strtolower($message, 'UTF-8') . '|' . $historyContext . '|' . ($languageHint ?? '') . '|' . ($providerOverride ?? ''));
-        $cached = self::getCachedResponse($pdo, $shopId, $cacheKey);
-        if ($cached !== null) {
-            return $cached;
+        $parsedPeriodForKey = PeriodParser::parse($message);
+        $todayKey = date('Y-m-d');
+        $periodKeyPart = $parsedPeriodForKey['kind'] . ':' . ($parsedPeriodForKey['from'] ?? '') . ':' . ($parsedPeriodForKey['to'] ?? '');
+        $cacheKey = 'chat_' . md5(mb_strtolower($message, 'UTF-8') . '|' . $historyContext . '|' . ($languageHint ?? '') . '|' . ($providerOverride ?? '') . '|' . $todayKey . '|' . $periodKeyPart);
+        if (!self::isShopQuestion($message)) {
+            $cached = self::getCachedResponse($pdo, $shopId, $cacheKey);
+            if ($cached !== null) {
+                return $cached;
+            }
         }
 
         $config = require __DIR__ . '/../config/ai.php';
@@ -2907,7 +2949,7 @@ EOT;
                 $answeredByDirect = $directDataResult['_answered_by'] ?? 'sql';
                 unset($directDataResult['_answered_by']);
                 error_log("[AI_TIMING] answered_by={$answeredByDirect} elapsed_ms={$elapsedDirect}");
-                return self::finalizeAndCacheResponse($pdo, $shopId, $cacheKey, $directDataResult, $config);
+                return self::finalizeAndCacheResponse($pdo, $shopId, $cacheKey, $directDataResult, $config, false);
             }
         }
 

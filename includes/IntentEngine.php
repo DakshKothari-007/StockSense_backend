@@ -13,6 +13,7 @@
 
 require_once __DIR__ . "/AiTools.php";
 require_once __DIR__ . "/AiClientFactory.php";
+require_once __DIR__ . "/PeriodParser.php";
 require_once __DIR__ . "/OllamaClient.php";
 require_once __DIR__ . "/AdvisorEngine.php";
 
@@ -1360,7 +1361,19 @@ class IntentEngine {
             empty($candidates['top_sellers']) &&
             empty($candidates['slow_sellers']) &&
             empty($candidates['dead_stock'])) {
-            $candidates['sales_today'] = 0.88;
+            $parsedPeriod = PeriodParser::parse($norm['raw'] ?? $lower);
+            if ($parsedPeriod['kind'] === 'unknown_period') {
+                $candidates['sales_unknown_period'] = 0.96;
+            } else {
+                $params['period_parsed'] = $parsedPeriod;
+                $candidates['sales_today'] = 0.88;
+            }
+        }
+
+        if (!empty($candidates['sales_today']) || !empty($candidates['sales_yesterday']) || !empty($candidates['sales_week']) || !empty($candidates['sales_month']) || !empty($candidates['sales_date'])) {
+            if (empty($params['period_parsed'])) {
+                $params['period_parsed'] = PeriodParser::parse($norm['raw'] ?? $lower);
+            }
         }
 
         // Expiry & Offer Plan
@@ -1623,23 +1636,8 @@ class IntentEngine {
                 $formatted = AiEngine::formatReorderResponse($recs, $res['cards'] ?? [], $lang, (int)($res['result']['total_shop_products'] ?? -1));
                 break;
 
-            case 'sales_today':
-                $res = AiTools::getSalesSummary($pdo, $shopId, 'today');
-                $top = $res['result']['top_selling_product'] ?? null;
-                $formatted = AiEngine::formatSalesResponse($res['result'], $top, $res['cards'] ?? [], 'today', $lang);
-                break;
-
-            case 'sales_yesterday':
-                $res = AiTools::getSalesSummary($pdo, $shopId, 'yesterday');
-                $top = $res['result']['top_selling_product'] ?? null;
-                $formatted = AiEngine::formatSalesResponse($res['result'], $top, $res['cards'] ?? [], 'yesterday', $lang);
-                break;
-
-            case 'sales_date':
-                $date = $params['date'] ?? date('Y-m-d');
-                $res = AiTools::getSalesSummary($pdo, $shopId, 'date', $date);
-                $top = $res['result']['top_selling_product'] ?? null;
-                $formatted = AiEngine::formatSalesResponse($res['result'], $top, $res['cards'] ?? [], $date, $lang);
+            case 'sales_unknown_period':
+                $formatted = AiEngine::formatUnknownPeriodResponse($lang);
                 break;
 
             case 'sales_best_day':
@@ -1648,16 +1646,45 @@ class IntentEngine {
                 $formatted = AiEngine::formatSalesResponse($res['result'], $top, $res['cards'] ?? [], 'best_day', $lang);
                 break;
 
+            case 'sales_today':
+            case 'sales_yesterday':
+            case 'sales_date':
             case 'sales_week':
-                $res = AiTools::getSalesSummary($pdo, $shopId, 'week');
-                $top = $res['result']['top_selling_product'] ?? null;
-                $formatted = AiEngine::formatSalesResponse($res['result'], $top, $res['cards'] ?? [], 'week', $lang);
-                break;
-
             case 'sales_month':
-                $res = AiTools::getSalesSummary($pdo, $shopId, 'month');
-                $top = $res['result']['top_selling_product'] ?? null;
-                $formatted = AiEngine::formatSalesResponse($res['result'], $top, $res['cards'] ?? [], 'month', $lang);
+                $parsed = $params['period_parsed'] ?? null;
+                if (is_array($parsed) && ($parsed['kind'] ?? '') === 'unknown_period') {
+                    $formatted = AiEngine::formatUnknownPeriodResponse($lang);
+                    break;
+                }
+                if (is_array($parsed) && !empty($parsed['from']) && !empty($parsed['to'])) {
+                    $res = AiTools::getSalesSummary(
+                        $pdo,
+                        $shopId,
+                        $parsed['kind'],
+                        null,
+                        null,
+                        $parsed['from'],
+                        $parsed['to'],
+                        $parsed['label'],
+                        $parsed['kind']
+                    );
+                    $summaryRes = $res['result'] ?? [];
+                    $summaryRes['assumed'] = !empty($parsed['assumed']);
+                    $topRes = AiTools::topSellingProducts($pdo, $shopId, $parsed['kind'], $parsed['from'], $parsed['to']);
+                    $top = $topRes['result']['products'][0] ?? null;
+                    $formatted = AiEngine::formatSalesResponse($summaryRes, $top, $res['cards'] ?? [], $parsed['kind'], $lang);
+                } else {
+                    $legacyPeriod = match ($intent) {
+                        'sales_yesterday' => 'yesterday',
+                        'sales_week' => 'week',
+                        'sales_month' => 'month',
+                        'sales_date' => ($params['date'] ?? date('Y-m-d')),
+                        default => 'today',
+                    };
+                    $res = AiTools::getSalesSummary($pdo, $shopId, $legacyPeriod, $params['date'] ?? null);
+                    $top = $res['result']['top_selling_product'] ?? null;
+                    $formatted = AiEngine::formatSalesResponse($res['result'], $top, $res['cards'] ?? [], $legacyPeriod, $lang);
+                }
                 break;
 
             case 'top_sellers':

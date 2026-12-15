@@ -54,8 +54,11 @@ function httpReq(string $method, string $url, ?array $payload = null, string $to
     return ['code' => $code, 'body' => $body, 'json' => json_decode((string)$body, true)];
 }
 
+require_once __DIR__ . '/test_db_helper.php';
 $serverProc = null;
 $rootPdo = null;
+$tempFiles = [];
+$cleanupTestEnv = testDbRegisterCleanup($testDb, $host, $dbUser, $dbPass, $serverProc, $tempFiles, $rootPdo);
 
 try {
     // 1. Create throwaway test database and load docs/OG.sql
@@ -543,14 +546,5 @@ try {
     echo "TEST ERROR: " . $e->getMessage() . "\n";
     exit(1);
 } finally {
-    if (is_resource($serverProc)) {
-        proc_terminate($serverProc);
-        proc_close($serverProc);
-    }
-    if ($rootPdo instanceof PDO) {
-        try {
-            $rootPdo->exec("DROP DATABASE IF EXISTS `{$testDb}`");
-        } catch (Throwable $ignore) {
-        }
-    }
+    $cleanupTestEnv();
 }

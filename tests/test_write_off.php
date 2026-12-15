@@ -59,8 +59,11 @@ function httpReq(string $method, string $url, $payload = null, ?string $token = 
     ];
 }
 
+require_once __DIR__ . '/test_db_helper.php';
 $serverProc = null;
 $rootPdo = null;
+$tempFiles = [];
+$cleanupTestEnv = testDbRegisterCleanup($testDb, $dbHost, $dbUser, $dbPass, $serverProc, $tempFiles, $rootPdo);
 
 try {
     $rootPdo = new PDO("mysql:host={$dbHost};charset=utf8mb4", $dbUser, $dbPass, [
@@ -203,11 +206,5 @@ try {
     fwrite(STDERR, "TEST ERROR: " . $e->getMessage() . "\n");
     exit(1);
 } finally {
-    if (is_resource($serverProc)) {
-        proc_terminate($serverProc);
-        proc_close($serverProc);
-    }
-    if ($rootPdo instanceof PDO) {
-        $rootPdo->exec("DROP DATABASE IF EXISTS `{$testDb}`");
-    }
+    $cleanupTestEnv();
 }

@@ -3,6 +3,7 @@
 require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../settings/settings_helper.php";
 require_once __DIR__ . "/PushNotifier.php";
+require_once __DIR__ . "/PeriodParser.php";
 
 /**
  * Dukaan Mitra Backend Tools.
@@ -711,14 +712,24 @@ class AiTools {
     // -------------------------------------------------------------------------
     // Tool 4: get_sales_summary
     // -------------------------------------------------------------------------
-    public static function getSalesSummary(PDO $pdo, int $shopId, string $period, ?string $date = null, ?string $category = null): array {
+    public static function getSalesSummary(
+        PDO $pdo,
+        int $shopId,
+        string $period,
+        ?string $date = null,
+        ?string $category = null,
+        ?string $fromDate = null,
+        ?string $toDate = null,
+        ?string $customLabel = null,
+        ?string $periodKind = null
+    ): array {
         $dateCondition = "";
         $params = [$shopId];
+        $resolvedFrom = $fromDate;
+        $resolvedTo = $toDate;
+        $resolvedKind = $periodKind;
 
-        if ($period === 'yesterday') {
-            $dateCondition = "DATE(sale_date) = DATE_SUB(CURDATE(), INTERVAL 1 DAY)";
-            $periodLabel = "Yesterday (" . date('d M Y', strtotime('-1 day')) . ")";
-        } elseif ($period === 'best_day') {
+        if ($period === 'best_day') {
             $stmtBest = $pdo->prepare("
                 SELECT DATE(sale_date) AS bdate, SUM(total_amount) AS rev, COUNT(*) AS bcount
                 FROM sales
@@ -730,23 +741,36 @@ class AiTools {
             $stmtBest->execute([$shopId]);
             $best = $stmtBest->fetch(PDO::FETCH_ASSOC);
             $bestDate = $best['bdate'] ?? date('Y-m-d');
-            $dateCondition = "DATE(sale_date) = '{$bestDate}'";
-            $periodLabel = "Best Sales Day (" . date('d M Y', strtotime($bestDate)) . ")";
+            $resolvedFrom = $bestDate;
+            $resolvedTo = $bestDate;
+            $resolvedKind = 'best_day';
+            $dateCondition = "sale_date >= ? AND sale_date < DATE_ADD(?, INTERVAL 1 DAY)";
+            $params[] = $resolvedFrom;
+            $params[] = $resolvedTo;
+            $periodLabel = $customLabel ?: "Best sales day";
+        } elseif ($resolvedFrom !== null && $resolvedTo !== null) {
+            $dateCondition = "sale_date >= ? AND sale_date < DATE_ADD(?, INTERVAL 1 DAY)";
+            $params[] = $resolvedFrom;
+            $params[] = $resolvedTo;
+            $periodLabel = $customLabel ?: PeriodParser::formatDateRange($resolvedFrom, $resolvedTo);
         } elseif (preg_match('/^\d{4}-\d{2}-\d{2}$/', $period) || ($date !== null && preg_match('/^\d{4}-\d{2}-\d{2}$/', $date))) {
             $theDate = ($date !== null && preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) ? $date : $period;
-            $dateCondition = "DATE(sale_date) = ?";
-            $params[] = $theDate;
-            $periodLabel = "Sales on " . date('d M Y', strtotime($theDate));
-        } elseif ($period === 'today') {
-            $dateCondition = "DATE(sale_date) = CURDATE()";
-            $periodLabel = "Today (" . date('d M Y') . ")";
-        } elseif ($period === 'week') {
-            $dateCondition = "sale_date >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) AND sale_date <= NOW()";
-            $periodLabel = "Last 7 Days";
+            $resolvedFrom = $theDate;
+            $resolvedTo = $theDate;
+            $resolvedKind = $resolvedKind ?: 'specific_date';
+            $dateCondition = "sale_date >= ? AND sale_date < DATE_ADD(?, INTERVAL 1 DAY)";
+            $params[] = $resolvedFrom;
+            $params[] = $resolvedTo;
+            $periodLabel = $customLabel ?: PeriodParser::formatDateRange($theDate, $theDate);
         } else {
-            $period = 'month';
-            $dateCondition = "sale_date >= DATE_SUB(CURDATE(), INTERVAL 29 DAY) AND sale_date <= NOW()";
-            $periodLabel = "Last 30 Days";
+            $parsed = PeriodParser::parse($period === 'week' ? 'last 7 days' : ($period === 'month' ? 'last 30 days' : $period));
+            $resolvedFrom = $parsed['from'] ?? date('Y-m-d');
+            $resolvedTo = $parsed['to'] ?? date('Y-m-d');
+            $resolvedKind = $resolvedKind ?: $parsed['kind'];
+            $dateCondition = "sale_date >= ? AND sale_date < DATE_ADD(?, INTERVAL 1 DAY)";
+            $params[] = $resolvedFrom;
+            $params[] = $resolvedTo;
+            $periodLabel = $customLabel ?: $parsed['label'];
         }
 
         if ($category !== null && trim($category) !== '') {
@@ -796,10 +820,20 @@ class AiTools {
             $avgBill = $totalBills > 0 ? round($totalRevenue / $totalBills, 2) : 0.0;
         }
 
+        $firstStmt = $pdo->prepare("SELECT MIN(DATE(sale_date)) FROM sales WHERE shop_owner_id = ?");
+        $firstStmt->execute([$shopId]);
+        $firstSaleDate = $firstStmt->fetchColumn() ?: null;
+        $rangeBeforeFirstSale = ($firstSaleDate !== null && $resolvedFrom !== null && $resolvedFrom < $firstSaleDate);
+
         return [
             'result' => [
                 'period' => $period,
+                'period_kind' => $resolvedKind,
                 'period_label' => $periodLabel,
+                'from_date' => $resolvedFrom,
+                'to_date' => $resolvedTo,
+                'first_sale_date' => $firstSaleDate,
+                'range_before_first_sale' => $rangeBeforeFirstSale,
                 'total_revenue' => PushNotifier::formatIndianCurrency($totalRevenue),
                 'total_revenue_raw' => $totalRevenue,
                 'total_bills' => $totalBills,
@@ -820,19 +854,26 @@ class AiTools {
     // -------------------------------------------------------------------------
     // Tool 5: top_selling_products
     // -------------------------------------------------------------------------
-    public static function topSellingProducts(PDO $pdo, int $shopId, string $period): array {
-        switch ($period) {
-            case 'today':
-                $dateCondition = "DATE(s.sale_date) = CURDATE()";
-                break;
-            case 'month':
-                $dateCondition = "s.sale_date >= DATE_SUB(CURDATE(), INTERVAL 29 DAY) AND s.sale_date <= NOW()";
-                break;
-            case 'week':
-            default:
-                $period = 'week';
-                $dateCondition = "s.sale_date >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) AND s.sale_date <= NOW()";
-                break;
+    public static function topSellingProducts(PDO $pdo, int $shopId, string $period, ?string $fromDate = null, ?string $toDate = null): array {
+        $execParams = [$shopId];
+        if ($fromDate !== null && $toDate !== null) {
+            $dateCondition = "s.sale_date >= ? AND s.sale_date < DATE_ADD(?, INTERVAL 1 DAY)";
+            $execParams[] = $fromDate;
+            $execParams[] = $toDate;
+        } else {
+            switch ($period) {
+                case 'today':
+                    $dateCondition = "DATE(s.sale_date) = CURDATE()";
+                    break;
+                case 'month':
+                    $dateCondition = "s.sale_date >= DATE_SUB(CURDATE(), INTERVAL 29 DAY) AND s.sale_date <= NOW()";
+                    break;
+                case 'week':
+                default:
+                    $period = 'week';
+                    $dateCondition = "s.sale_date >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) AND s.sale_date <= NOW()";
+                    break;
+            }
         }
 
         $stmt = $pdo->prepare("
@@ -853,7 +894,7 @@ class AiTools {
             ORDER BY units_sold DESC, revenue DESC
             LIMIT 5
         ");
-        $stmt->execute([$shopId]);
+        $stmt->execute($execParams);
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         $items = [];

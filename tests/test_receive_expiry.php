@@ -76,8 +76,12 @@ function httpMultipart(string $url, array $fields, string $filePath, string $tok
 }
 
 $rootPdo = null;
+require_once __DIR__ . '/test_db_helper.php';
 $proc = null;
 $tmpCsv = null;
+$rootPdo = null;
+$tempFiles = [];
+$cleanupTestEnv = testDbRegisterCleanup($testDb, $dbHost, $dbUser, $dbPass, $proc, $tempFiles, $rootPdo);
 
 try {
     $rootPdo = new PDO("mysql:host={$dbHost};charset=utf8mb4", $dbUser, $dbPass, [
@@ -234,16 +238,10 @@ try {
         json_encode($p23)
     );
 } finally {
-    if ($proc) {
-        proc_terminate($proc);
-        proc_close($proc);
-    }
     if ($tmpCsv && file_exists($tmpCsv)) {
         @unlink($tmpCsv);
     }
-    if ($rootPdo) {
-        $rootPdo->exec("DROP DATABASE IF EXISTS `{$testDb}`");
-    }
+    $cleanupTestEnv();
 }
 
 echo "\nSUMMARY: {$passed} passed, {$failed} failed.\n";

@@ -75,7 +75,11 @@ function httpReq(string $method, string $url, $payload = null, ?string $token = 
 }
 
 $rootPdo = null;
+require_once __DIR__ . '/test_db_helper.php';
 $proc = null;
+$rootPdo = null;
+$tempFiles = [];
+$cleanupTestEnv = testDbRegisterCleanup($testDb, $dbHost, $dbUser, $dbPass, $proc, $tempFiles, $rootPdo);
 
 try {
     $rootPdo = new PDO("mysql:host={$dbHost};charset=utf8mb4", $dbUser, $dbPass, [
@@ -302,13 +306,7 @@ try {
     check('Active offer closes (completed) when nearest batch sells out and date changes', $offerStatus === 'completed');
 
 } finally {
-    if (is_resource($proc)) {
-        proc_terminate($proc);
-        proc_close($proc);
-    }
-    if ($rootPdo !== null) {
-        $rootPdo->exec("DROP DATABASE IF EXISTS `{$testDb}`");
-    }
+    $cleanupTestEnv();
 }
 
 echo "\nSummary: {$passed} passed, {$failed} failed.\n";
