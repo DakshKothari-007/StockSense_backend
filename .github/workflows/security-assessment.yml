@@ -9,6 +9,7 @@ permissions:
 jobs:
   security-checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     services:
       mysql:
         image: mysql:8.0
@@ -26,6 +27,7 @@ jobs:
           php-version: "8.1"
           extensions: pdo_mysql, mbstring, curl, json
       - name: Static Vulnerability & Config Hygiene Scan
+        timeout-minutes: 10
         run: |
           mkdir -p reports/security
           {
@@ -36,6 +38,7 @@ jobs:
             (git grep -n "AIzaSy\|sk_live_\|ghp_" -- ':!*.md' ':!*.example' ':!tests/*' || echo "No leaked API/secret keys found")
           } > reports/security/static-scan.txt
       - name: Load Base Schema & Run Migrations 01-19
+        timeout-minutes: 10
         env:
           STOCKSENSE_DB_HOST: 127.0.0.1
         run: |
@@ -49,24 +52,42 @@ jobs:
           mysql -h 127.0.0.1 -u root stocksense_test_sec < docs/OG.sql
           STOCKSENSE_DB_NAME=stocksense_test_sec bash -c 'for m in $(ls migrations/[0-9][0-9]_*.php | sort); do php "$m"; done'
       - name: Dynamic Vulnerability Checks (SQLi, IDOR, RBAC)
+        timeout-minutes: 10
         env:
           STOCKSENSE_DB_HOST: 127.0.0.1
           STOCKSENSE_DB_NAME: stocksense_test_sec
         run: |
           php tests/test_staff.php > reports/security/rbac-and-isolation.txt
-          php -S 127.0.0.1:18991 -t . > /dev/null 2>&1 &
+          nohup php -S 127.0.0.1:18991 -t . > /dev/null 2>&1 < /dev/null &
           PHP_PID=$!
-          sleep 2
+          echo "PHP_PID=$PHP_PID" >> "$GITHUB_ENV"
+          READY=0
+          for i in $(seq 1 30); do
+            if curl -s -o /dev/null http://127.0.0.1:18991/auth/me.php; then
+              READY=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "ERROR: Local PHP server on 127.0.0.1:18991 did not become ready within 30s." >&2
+            exit 1
+          fi
           SQLI_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:18991/auth/login.php -H "Content-Type: application/json" -d '{"email":"'\'' OR '\''1'\''='\''1","password":"x"}')
           echo "SQLi login check HTTP: $SQLI_CODE" >> reports/security/dynamic-checks.txt
           test "$SQLI_CODE" = "400" -o "$SQLI_CODE" = "401" -o "$SQLI_CODE" = "422"
           UNAUTH_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:18991/inventory/get_products.php)
           echo "Unauth check HTTP: $UNAUTH_CODE" >> reports/security/dynamic-checks.txt
           test "$UNAUTH_CODE" = "401"
-          kill $PHP_PID || true
       - name: Drop Throwaway Security DB
         if: always()
         run: mysql -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS stocksense_test_sec;" || true
+      - name: Stop Local PHP Server
+        if: always()
+        run: |
+          if [ -n "${PHP_PID:-}" ]; then
+            kill "$PHP_PID" || true
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

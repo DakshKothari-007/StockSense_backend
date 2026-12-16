@@ -9,6 +9,7 @@ permissions:
 jobs:
   performance:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     services:
       mysql:
         image: mysql:8.0
@@ -29,6 +30,7 @@ jobs:
         with:
           node-version: "20"
       - name: Load Base Schema & Run Migrations 01-19
+        timeout-minutes: 10
         env:
           STOCKSENSE_DB_HOST: 127.0.0.1
           STOCKSENSE_DB_NAME: stocksense_test_perf
@@ -43,6 +45,7 @@ jobs:
             php "$m"
           done
       - name: Seed Isolated DB & Run Autocannon Load Tests
+        timeout-minutes: 10
         env:
           STOCKSENSE_DB_HOST: 127.0.0.1
           STOCKSENSE_DB_NAME: stocksense_test_perf
@@ -57,13 +60,24 @@ jobs:
             $pdo->prepare("INSERT INTO tokens (user_id, role, token_hash, expires_at) VALUES (101, \"owner\", ?, DATE_ADD(NOW(), INTERVAL 1 DAY))")->execute([hash("sha256", $tok)]);
             echo $tok;
           ')
-          php -S 127.0.0.1:18990 -t . > /dev/null 2>&1 &
+          nohup php -S 127.0.0.1:18990 -t . > /dev/null 2>&1 < /dev/null &
           PHP_PID=$!
-          sleep 2
-          npx --yes autocannon -c 5 -d 3 -H "Authorization: Bearer $TOKEN" --json http://127.0.0.1:18990/auth/me.php > reports/performance/auth-me.json
-          npx --yes autocannon -c 5 -d 3 -H "Authorization: Bearer $TOKEN" --json http://127.0.0.1:18990/inventory/get_products.php > reports/performance/get-products.json
-          npx --yes autocannon -c 5 -d 3 -H "Authorization: Bearer $TOKEN" --json http://127.0.0.1:18990/dashboard/summary.php > reports/performance/dashboard-summary.json
-          kill $PHP_PID || true
+          echo "PHP_PID=$PHP_PID" >> "$GITHUB_ENV"
+          READY=0
+          for i in $(seq 1 30); do
+            if curl -s -o /dev/null http://127.0.0.1:18990/auth/me.php; then
+              READY=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "ERROR: Local PHP server on 127.0.0.1:18990 did not become ready within 30s." >&2
+            exit 1
+          fi
+          npx --yes autocannon -c 10 -d 5 -H "Authorization: Bearer $TOKEN" --json http://127.0.0.1:18990/auth/me.php > reports/performance/auth-me.json
+          npx --yes autocannon -c 10 -d 5 -H "Authorization: Bearer $TOKEN" --json http://127.0.0.1:18990/inventory/get_products.php > reports/performance/get-products.json
+          npx --yes autocannon -c 10 -d 5 -H "Authorization: Bearer $TOKEN" --json http://127.0.0.1:18990/dashboard/summary.php > reports/performance/dashboard-summary.json
           node -e '
             for (const f of ["auth-me.json", "get-products.json", "dashboard-summary.json"]) {
               const r = require("./reports/performance/" + f);
@@ -74,6 +88,12 @@ jobs:
       - name: Drop Throwaway Perf DB
         if: always()
         run: mysql -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS stocksense_test_perf;" || true
+      - name: Stop Local PHP Server
+        if: always()
+        run: |
+          if [ -n "${PHP_PID:-}" ]; then
+            kill "$PHP_PID" || true
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

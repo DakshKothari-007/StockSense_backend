@@ -9,6 +9,7 @@ permissions:
 jobs:
   php-lint-and-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     services:
       mysql:
         image: mysql:8.0
@@ -26,8 +27,10 @@ jobs:
           php-version: "8.1"
           extensions: pdo_mysql, mbstring, curl, json, zip
       - name: PHP Syntax Lint
+        timeout-minutes: 10
         run: find . -path ./vendor -prune -o -name "*.php" -print0 | xargs -0 -n1 php -l
       - name: Load Base Schema & Run Migrations 01-19
+        timeout-minutes: 10
         env:
           STOCKSENSE_DB_HOST: 127.0.0.1
           STOCKSENSE_DB_NAME: stocksense
@@ -42,6 +45,7 @@ jobs:
             php "$m"
           done
       - name: Run Throwaway-DB Suites
+        timeout-minutes: 10
         env:
           STOCKSENSE_DB_HOST: 127.0.0.1
           DB_HOST: 127.0.0.1
@@ -66,6 +70,7 @@ jobs:
           done
       - name: Verify Zero Leftover Test Databases
         if: always()
+        timeout-minutes: 10
         env:
           DB_HOST: 127.0.0.1
           DB_USER: root
