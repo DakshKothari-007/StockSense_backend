@@ -51,6 +51,7 @@ function authenticateShopOwner(PDO $pdo): array {
     try {
         // Hash the incoming token using SHA-256
         $tokenHash = hash('sha256', $token);
+        $nowIst = (new DateTimeImmutable('now', new DateTimeZone('Asia/Kolkata')))->format('Y-m-d H:i:s');
 
         // Find non-expired token matching this hash
         $stmt = $pdo->prepare("
@@ -76,10 +77,10 @@ function authenticateShopOwner(PDO $pdo): array {
             FROM tokens t
             INNER JOIN owner_account o ON t.user_id = o.id
             LEFT JOIN staff_accounts s ON t.staff_id = s.id
-            WHERE t.token_hash = ? AND t.expires_at > NOW()
+            WHERE t.token_hash = ? AND t.expires_at > ?
             LIMIT 1
         ");
-        $stmt->execute([$tokenHash]);
+        $stmt->execute([$tokenHash, $nowIst]);
         $owner = $stmt->fetch(PDO::FETCH_ASSOC);
 
         if (!$owner) {

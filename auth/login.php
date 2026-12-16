@@ -23,6 +23,8 @@ if ($_SERVER["REQUEST_METHOD"] !== "POST") {
     exit;
 }
 
+date_default_timezone_set('Asia/Kolkata');
+
 // Connect to the database.
 require_once __DIR__ . "/../config/db.php";
 require_once __DIR__ . "/../includes/AvatarCatalog.php";

@@ -53,12 +53,13 @@ $userId = (int)($_GET["id"] ?? $_GET["user_id"] ?? $data["id"] ?? $data["user_id
 
 if ($token) {
     $tokenHash = hash('sha256', $token);
+    $nowIst = (new DateTimeImmutable('now', new DateTimeZone('Asia/Kolkata')))->format('Y-m-d H:i:s');
     $tokenStmt = $pdo->prepare("
         SELECT user_id, COALESCE(role, 'owner') AS role FROM tokens
-        WHERE token_hash = ? AND expires_at > NOW()
+        WHERE token_hash = ? AND expires_at > ?
         LIMIT 1
     ");
-    $tokenStmt->execute([$tokenHash]);
+    $tokenStmt->execute([$tokenHash, $nowIst]);
     $tokenRow = $tokenStmt->fetch(PDO::FETCH_ASSOC);
     if ($tokenRow) {
         if ($tokenRow['role'] === 'staff') {
