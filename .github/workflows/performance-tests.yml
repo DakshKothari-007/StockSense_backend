@@ -1,0 +1,41 @@
+name: Backend Performance Tests
+
+on:
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  performance:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_DATABASE: stocksense_test_perf
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup PHP 8.1
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.1"
+          extensions: pdo_mysql, mbstring, curl, json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Start Isolated PHP Test Server & Run Latency Check
+        env:
+          STOCKSENSE_DB_NAME: stocksense_test_perf
+        run: |
+          php -S 127.0.0.1:18990 -t . > /dev/null 2>&1 &
+          PHP_PID=$!
+          sleep 2
+          npx --yes autocannon -c 5 -d 3 http://127.0.0.1:18990/auth/me.php || true
+          kill $PHP_PID || true

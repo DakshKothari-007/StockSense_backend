@@ -1,0 +1,31 @@
+name: Backend Security Assessment
+
+on:
+  schedule:
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  security-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup PHP 8.1
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.1"
+      - name: Static Security & Config Hygiene Review
+        run: |
+          mkdir -p reports/security
+          echo "Checking .htaccess protection on internal directories..." > reports/security/summary.txt
+          test -f cron/.htaccess && echo "OK: cron/.htaccess present" >> reports/security/summary.txt
+          echo "Checking for unguarded SQL/secret patterns..." >> reports/security/summary.txt
+          git grep -n "DB_PASS\|API_KEY" -- ':!*.md' ':!*.example' || true >> reports/security/summary.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-security-report
+          path: reports/security/

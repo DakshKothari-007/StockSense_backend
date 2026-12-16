@@ -1,0 +1,60 @@
+name: Backend CI & Throwaway-DB Tests
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  php-lint-and-tests:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_DATABASE: stocksense
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup PHP 8.1
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.1"
+          extensions: pdo_mysql, mbstring, curl, json, zip
+      - name: PHP Syntax Lint
+        run: find . -path ./vendor -prune -o -name "*.php" -print0 | xargs -0 -n1 php -l
+      - name: Import Base Schema & Run Throwaway-DB Suites
+        env:
+          DB_HOST: 127.0.0.1
+          DB_USER: root
+          DB_PASS: ""
+        run: |
+          if [ -f OG.sql ]; then mysql -h 127.0.0.1 -u root stocksense < OG.sql; fi
+          for m in migrations/*.php; do php "$m"; done
+          for t in \
+            tests/test_staff.php \
+            tests/test_expiry.php \
+            tests/test_batches.php \
+            tests/test_assign_date.php \
+            tests/test_write_off.php \
+            tests/test_offers.php \
+            tests/test_offer_batches.php \
+            tests/test_usable_stock.php \
+            tests/test_receive_expiry.php \
+            tests/test_bundle_billing.php \
+            tests/test_sales_periods.php \
+            tests/test_daily_expiry_alerts.php; do
+            echo "=== Running $t ==="
+            php "$t"
+          done
+      - name: Verify Zero Leftover Test Databases
+        if: always()
+        run: php cli/drop_test_databases.php
