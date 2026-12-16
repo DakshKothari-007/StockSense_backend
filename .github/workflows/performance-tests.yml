@@ -1,4 +1,4 @@
-name: Backend Performance Tests
+name: Backend Performance & Load Tests
 
 on:
   schedule:
@@ -30,12 +30,39 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Start Isolated PHP Test Server & Run Latency Check
+      - name: Seed Isolated DB & Run Autocannon Load Tests
         env:
+          STOCKSENSE_DB_HOST: 127.0.0.1
           STOCKSENSE_DB_NAME: stocksense_test_perf
         run: |
+          mkdir -p reports/performance
+          if [ -f OG.sql ]; then mysql -h 127.0.0.1 -u root stocksense_test_perf < OG.sql; fi
+          for m in migrations/*.php; do php "$m"; done
+          TOKEN=$(php -r '
+            require "config/db.php";
+            $hash = password_hash("PerfPass123!", PASSWORD_BCRYPT);
+            $pdo->exec("INSERT INTO owner_account (id, full_name, shop_name, email, password) VALUES (101, \"Perf Owner\", \"Perf Shop\", \"perf@example.test\", \"$hash\")");
+            $pdo->exec("INSERT INTO user_settings (user_id) VALUES (101)");
+            $tok = "tok_perf_" . bin2hex(random_bytes(8));
+            $pdo->prepare("INSERT INTO tokens (user_id, role, token_hash, expires_at) VALUES (101, \"owner\", ?, DATE_ADD(NOW(), INTERVAL 1 DAY))")->execute([hash("sha256", $tok)]);
+            echo $tok;
+          ')
           php -S 127.0.0.1:18990 -t . > /dev/null 2>&1 &
           PHP_PID=$!
           sleep 2
-          npx --yes autocannon -c 5 -d 3 http://127.0.0.1:18990/auth/me.php || true
+          npx --yes autocannon -c 5 -d 3 -H "Authorization: Bearer $TOKEN" --json http://127.0.0.1:18990/auth/me.php > reports/performance/auth-me.json
+          npx --yes autocannon -c 5 -d 3 -H "Authorization: Bearer $TOKEN" --json http://127.0.0.1:18990/inventory/get_products.php > reports/performance/get-products.json
+          npx --yes autocannon -c 5 -d 3 -H "Authorization: Bearer $TOKEN" --json http://127.0.0.1:18990/dashboard/summary.php > reports/performance/dashboard-summary.json
           kill $PHP_PID || true
+          node -e '
+            for (const f of ["auth-me.json", "get-products.json", "dashboard-summary.json"]) {
+              const r = require("./reports/performance/" + f);
+              console.log(f, "req/s:", r.requests.average, "p99(ms):", r.latency.p99, "non2xx:", r.non2xx, "errors:", r.errors);
+              if (r.errors > 0 || r.non2xx > 0) process.exit(1);
+            }
+          '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-performance-report
+          path: reports/performance/

@@ -1,6 +1,10 @@
-name: Backend Security Assessment
+name: Backend Security & Vulnerability Assessment
 
 on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
   schedule:
     - cron: "0 2 * * 1"
   workflow_dispatch:
@@ -11,19 +15,50 @@ permissions:
 jobs:
   security-checks:
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_DATABASE: stocksense_test_sec
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=5
     steps:
       - uses: actions/checkout@v4
       - name: Setup PHP 8.1
         uses: shivammathur/setup-php@v2
         with:
           php-version: "8.1"
-      - name: Static Security & Config Hygiene Review
+          extensions: pdo_mysql, mbstring, curl, json
+      - name: Static Vulnerability & Config Hygiene Scan
         run: |
           mkdir -p reports/security
-          echo "Checking .htaccess protection on internal directories..." > reports/security/summary.txt
-          test -f cron/.htaccess && echo "OK: cron/.htaccess present" >> reports/security/summary.txt
-          echo "Checking for unguarded SQL/secret patterns..." >> reports/security/summary.txt
-          git grep -n "DB_PASS\|API_KEY" -- ':!*.md' ':!*.example' || true >> reports/security/summary.txt
+          {
+            echo "=== Static Security Scan ==="
+            test -f cron/.htaccess && echo "[PASS] cron/.htaccess present"
+            grep -rn "display_errors', '0'" config/db.php && echo "[PASS] display_errors disabled in config/db.php"
+            echo "=== Secret Pattern Check (non-example, non-test) ==="
+            (git grep -n "AIzaSy\|sk_live_\|ghp_" -- ':!*.md' ':!*.example' ':!tests/*' || echo "No leaked API/secret keys found")
+          } > reports/security/static-scan.txt
+      - name: Dynamic Vulnerability Checks (SQLi, IDOR, RBAC, Price Tampering)
+        env:
+          STOCKSENSE_DB_HOST: 127.0.0.1
+          STOCKSENSE_DB_NAME: stocksense_test_sec
+        run: |
+          if [ -f OG.sql ]; then mysql -h 127.0.0.1 -u root stocksense_test_sec < OG.sql; fi
+          for m in migrations/*.php; do php "$m"; done
+          php tests/test_staff.php > reports/security/rbac-and-isolation.txt
+          php -S 127.0.0.1:18991 -t . > /dev/null 2>&1 &
+          PHP_PID=$!
+          sleep 2
+          SQLI_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:18991/auth/login.php -H "Content-Type: application/json" -d '{"email":"'\'' OR '\''1'\''='\''1","password":"x"}')
+          echo "SQLi login check HTTP: $SQLI_CODE" >> reports/security/dynamic-checks.txt
+          test "$SQLI_CODE" = "400" -o "$SQLI_CODE" = "401" -o "$SQLI_CODE" = "422"
+          UNAUTH_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:18991/inventory/get_products.php)
+          echo "Unauth check HTTP: $UNAUTH_CODE" >> reports/security/dynamic-checks.txt
+          test "$UNAUTH_CODE" = "401"
+          kill $PHP_PID || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
