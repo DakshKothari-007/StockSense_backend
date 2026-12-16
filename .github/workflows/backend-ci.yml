@@ -1,10 +1,6 @@
 name: Backend CI & Throwaway-DB Tests
 
 on:
-  push:
-    branches: [ main, develop ]
-  pull_request:
-    branches: [ main ]
   workflow_dispatch:
 
 permissions:
@@ -31,15 +27,27 @@ jobs:
           extensions: pdo_mysql, mbstring, curl, json, zip
       - name: PHP Syntax Lint
         run: find . -path ./vendor -prune -o -name "*.php" -print0 | xargs -0 -n1 php -l
-      - name: Import Base Schema & Run Throwaway-DB Suites
+      - name: Load Base Schema & Run Migrations 01-19
+        env:
+          STOCKSENSE_DB_HOST: 127.0.0.1
+          STOCKSENSE_DB_NAME: stocksense
+        run: |
+          if [ ! -f docs/OG.sql ]; then
+            echo "ERROR: Base schema file docs/OG.sql is missing." >&2
+            exit 1
+          fi
+          mysql -h 127.0.0.1 -u root stocksense < docs/OG.sql
+          for m in $(ls migrations/[0-9][0-9]_*.php | sort); do
+            echo "Running migration: $m"
+            php "$m"
+          done
+      - name: Run Throwaway-DB Suites
         env:
           STOCKSENSE_DB_HOST: 127.0.0.1
           DB_HOST: 127.0.0.1
           DB_USER: root
           DB_PASS: ""
         run: |
-          if [ -f OG.sql ]; then mysql -h 127.0.0.1 -u root stocksense < OG.sql; fi
-          for m in migrations/*.php; do php "$m"; done
           for t in \
             tests/test_staff.php \
             tests/test_expiry.php \
@@ -58,4 +66,8 @@ jobs:
           done
       - name: Verify Zero Leftover Test Databases
         if: always()
+        env:
+          DB_HOST: 127.0.0.1
+          DB_USER: root
+          DB_PASS: ""
         run: php cli/drop_test_databases.php

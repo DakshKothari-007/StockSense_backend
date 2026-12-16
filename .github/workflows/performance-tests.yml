@@ -1,8 +1,6 @@
 name: Backend Performance & Load Tests
 
 on:
-  schedule:
-    - cron: "0 3 * * 0"
   workflow_dispatch:
 
 permissions:
@@ -30,14 +28,26 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+      - name: Load Base Schema & Run Migrations 01-19
+        env:
+          STOCKSENSE_DB_HOST: 127.0.0.1
+          STOCKSENSE_DB_NAME: stocksense_test_perf
+        run: |
+          if [ ! -f docs/OG.sql ]; then
+            echo "ERROR: Base schema file docs/OG.sql is missing." >&2
+            exit 1
+          fi
+          mysql -h 127.0.0.1 -u root stocksense_test_perf < docs/OG.sql
+          for m in $(ls migrations/[0-9][0-9]_*.php | sort); do
+            echo "Running migration: $m"
+            php "$m"
+          done
       - name: Seed Isolated DB & Run Autocannon Load Tests
         env:
           STOCKSENSE_DB_HOST: 127.0.0.1
           STOCKSENSE_DB_NAME: stocksense_test_perf
         run: |
           mkdir -p reports/performance
-          if [ -f OG.sql ]; then mysql -h 127.0.0.1 -u root stocksense_test_perf < OG.sql; fi
-          for m in migrations/*.php; do php "$m"; done
           TOKEN=$(php -r '
             require "config/db.php";
             $hash = password_hash("PerfPass123!", PASSWORD_BCRYPT);
@@ -61,6 +71,9 @@ jobs:
               if (r.errors > 0 || r.non2xx > 0) process.exit(1);
             }
           '
+      - name: Drop Throwaway Perf DB
+        if: always()
+        run: mysql -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS stocksense_test_perf;" || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

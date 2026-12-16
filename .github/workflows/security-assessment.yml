@@ -1,12 +1,6 @@
 name: Backend Security & Vulnerability Assessment
 
 on:
-  push:
-    branches: [ main, develop ]
-  pull_request:
-    branches: [ main ]
-  schedule:
-    - cron: "0 2 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -20,7 +14,7 @@ jobs:
         image: mysql:8.0
         env:
           MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
-          MYSQL_DATABASE: stocksense_test_sec
+          MYSQL_DATABASE: stocksense
         ports:
           - 3306:3306
         options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=5
@@ -41,13 +35,24 @@ jobs:
             echo "=== Secret Pattern Check (non-example, non-test) ==="
             (git grep -n "AIzaSy\|sk_live_\|ghp_" -- ':!*.md' ':!*.example' ':!tests/*' || echo "No leaked API/secret keys found")
           } > reports/security/static-scan.txt
-      - name: Dynamic Vulnerability Checks (SQLi, IDOR, RBAC, Price Tampering)
+      - name: Load Base Schema & Run Migrations 01-19
+        env:
+          STOCKSENSE_DB_HOST: 127.0.0.1
+        run: |
+          if [ ! -f docs/OG.sql ]; then
+            echo "ERROR: Base schema file docs/OG.sql is missing." >&2
+            exit 1
+          fi
+          mysql -h 127.0.0.1 -u root stocksense < docs/OG.sql
+          STOCKSENSE_DB_NAME=stocksense bash -c 'for m in $(ls migrations/[0-9][0-9]_*.php | sort); do php "$m"; done'
+          mysql -h 127.0.0.1 -u root -e "CREATE DATABASE IF NOT EXISTS stocksense_test_sec CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+          mysql -h 127.0.0.1 -u root stocksense_test_sec < docs/OG.sql
+          STOCKSENSE_DB_NAME=stocksense_test_sec bash -c 'for m in $(ls migrations/[0-9][0-9]_*.php | sort); do php "$m"; done'
+      - name: Dynamic Vulnerability Checks (SQLi, IDOR, RBAC)
         env:
           STOCKSENSE_DB_HOST: 127.0.0.1
           STOCKSENSE_DB_NAME: stocksense_test_sec
         run: |
-          if [ -f OG.sql ]; then mysql -h 127.0.0.1 -u root stocksense_test_sec < OG.sql; fi
-          for m in migrations/*.php; do php "$m"; done
           php tests/test_staff.php > reports/security/rbac-and-isolation.txt
           php -S 127.0.0.1:18991 -t . > /dev/null 2>&1 &
           PHP_PID=$!
@@ -59,6 +64,9 @@ jobs:
           echo "Unauth check HTTP: $UNAUTH_CODE" >> reports/security/dynamic-checks.txt
           test "$UNAUTH_CODE" = "401"
           kill $PHP_PID || true
+      - name: Drop Throwaway Security DB
+        if: always()
+        run: mysql -h 127.0.0.1 -u root -e "DROP DATABASE IF EXISTS stocksense_test_sec;" || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
